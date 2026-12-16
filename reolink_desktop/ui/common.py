@@ -15,6 +15,7 @@ class ToggleSwitch(QAbstractButton):
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(40, 22)
         self._pos = 0.0
         self._anim = QPropertyAnimation(self, b"knob", self)
         self._anim.setDuration(120)

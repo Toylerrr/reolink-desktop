@@ -33,6 +33,10 @@ class DemoHost:
         }
         self._pan = {0: 0.0, 1: 0.0}
         self._move = {0: 0, 1: 0}
+        self.demo_md = {"scope": {"cols": 80, "rows": 45, "table": "1" * 80 * 45}}
+        self._image = {"bright": 128, "contrast": 128, "saturation": 128, "sharpen": 128, "hue": 128}
+        for ch in (0, 1):
+            self._caps[ch] |= {"isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "md_sensitivity", "ai_sensitivity", "post_rec_time"}
         self._motion = {0: False, 1: False}
 
     # properties / getters used by CameraService
@@ -89,6 +93,57 @@ class DemoHost:
 
     def manual_record_enabled(self, ch):
         return self._state[ch].get("man")
+
+    def demo_set_name(self, ch, name):
+        self._names[ch] = name
+
+    def image_brightness(self, ch):
+        return self._image["bright"]
+
+    def image_contrast(self, ch):
+        return self._image["contrast"]
+
+    def image_saturation(self, ch):
+        return self._image["saturation"]
+
+    def image_sharpness(self, ch):
+        return self._image["sharpen"]
+
+    def image_hue(self, ch):
+        return self._image["hue"]
+
+    def daynight_state(self, ch):
+        return "Auto"
+
+    def md_sensitivity(self, ch):
+        return 41
+
+    def ai_sensitivity(self, ch, t):
+        return 60
+
+    def post_recording_time(self, ch):
+        return "1 Minute"
+
+    def post_recording_time_list(self, ch):
+        return ["15 Seconds", "30 Seconds", "1 Minute", "2 Minutes"]
+
+    async def set_image(self, ch, **kw):
+        self._image.update({k: v for k, v in kw.items() if v is not None})
+
+    async def set_daynight(self, ch, v):
+        pass
+
+    async def set_md_sensitivity(self, ch, v):
+        pass
+
+    async def set_ai_sensitivity(self, ch, v, t):
+        pass
+
+    async def set_post_recording_time(self, ch, v):
+        pass
+
+    async def snapshot_past(self, ch, when, stream="sub"):
+        return await self.get_snapshot(ch, stream)
 
     # async API
     async def get_host_data(self):

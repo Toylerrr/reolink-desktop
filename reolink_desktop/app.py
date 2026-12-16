@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QMenu,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
@@ -27,6 +28,8 @@ from reolink_desktop.devices import DeviceManager
 from reolink_desktop.media import hide_subprocess_windows
 from reolink_desktop.ui import icons, theme
 from reolink_desktop.ui.common import tool_button
+from reolink_desktop.ui.alerts import Alerts
+from reolink_desktop.ui.camsettings import CameraSettingsDialog
 from reolink_desktop.ui.dialogs import DeviceDialog, DeviceInfoDialog
 from reolink_desktop.ui.liveview import LiveView, snapshot_dir
 from reolink_desktop.ui.playback import PlaybackView
@@ -71,7 +74,12 @@ class MainWindow(QMainWindow):
         self.sidebar.device_action.connect(self._device_action)
         self.live.selection_changed.connect(self._live_selection)
         self.live.fullscreen_toggled.connect(self.toggle_fullscreen)
+        self.live.settings_requested.connect(self._channel_settings)
         manager.message.connect(self._message)
+
+        self.alerts = Alerts(manager, self)
+        self.alerts.open_camera.connect(self._open_camera)
+        self.bell_menu.aboutToShow.connect(lambda: self.alerts.build_menu(self.bell_menu))
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._exit_fullscreen)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self, activated=self.toggle_fullscreen)
@@ -106,6 +114,12 @@ class MainWindow(QMainWindow):
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.addStretch(1)
+        bell = tool_button("bell", "Desktop alerts", size=22)
+        bell.setPopupMode(bell.ToolButtonPopupMode.InstantPopup)
+        bell.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+        self.bell_menu = QMenu(bell)
+        bell.setMenu(self.bell_menu)
+        rl.addWidget(bell)
         for name, tip, slot in (
             ("plus", "Add device", self.add_device),
             ("image", "Open snapshots folder", self._open_snapshots),
@@ -135,13 +149,24 @@ class MainWindow(QMainWindow):
     def _channel_activated(self, dev_id: str, ch: int) -> None:
         if self.stack.currentIndex() == 0:
             self.live.show_channel(dev_id, ch)
+        elif self.playback.sync_enabled() and self.playback.slot is not None:
+            self.playback.add_sync(dev_id, ch)
         else:
             self.playback.set_channel(dev_id, ch)
 
     def _channel_settings(self, dev_id: str, ch: int) -> None:
-        if self.stack.currentIndex() != 0:
-            self.switch_tab(0)
-        self.live.open_panel_for(dev_id, ch)
+        CameraSettingsDialog(self.manager, dev_id, ch, self).exec()
+
+    def _open_camera(self, dev_id: str, ch: int) -> None:
+        self.switch_tab(0)
+        self.live.show_channel(dev_id, ch)
+        if (dev_id, ch) in self.live.slots:
+            idx = self.live.slots.index((dev_id, ch))
+            self.live.page = idx // self.live.layout_n
+            self.live._apply_page()
+            self.live.select_tile(idx % self.live.layout_n)
+        if self.live.layout_n != 1:
+            self.live._tile_double_clicked(self.live.selected_index)
 
     def _live_selection(self, slot) -> None:
         if self.stack.currentIndex() == 0:
@@ -207,6 +232,8 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, e) -> None:  # noqa: N802
+        self.alerts.tray.hide()
+        self.alerts.pip.dismiss()
         self.live.stop_all()
         self.playback.stop()
         self.manager.shutdown()

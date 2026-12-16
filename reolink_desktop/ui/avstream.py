@@ -36,12 +36,24 @@ class AvStream(QObject):
     frame = Signal(QImage)
     first_frame = Signal()
     status = Signal(str)
+    recording_changed = Signal(bool, str)  # recording?, file path or error text
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._stop: Optional[threading.Event] = None
         self._pending = False
         self.target = (1280, 720)
+        self._rec_path: Optional[str] = None  # set from the GUI; the decoder thread opens/closes the file
+
+    def start_recording(self, path: str) -> None:
+        self._rec_path = path
+
+    def stop_recording(self) -> None:
+        self._rec_path = None
+
+    @property
+    def recording(self) -> bool:
+        return self._rec_path is not None
 
     def play(self, url: str) -> None:
         self.stop()
@@ -70,26 +82,30 @@ class AvStream(QObject):
         backoff = 1.0
         while not stop.is_set():
             container = None
+            out = None
             try:
                 container = av.open(url, options=RTSP_OPTIONS, timeout=(15, 10))
                 vs = container.streams.video[0]
-                vs.thread_type = "AUTO"
+                vs.codec_context.thread_type = "AUTO"
                 first = True
-                for frame in container.decode(vs):
+                for packet in container.demux(vs):
                     if stop.is_set():
                         break
-                    if self._pending:
-                        continue  # GUI still busy with the previous frame: drop this one
-                    w, h = self._size_for(frame.width, frame.height)
-                    rgb = frame.reformat(width=w, height=h, format="rgb24")
-                    plane = rgb.planes[0]
-                    img = QImage(bytes(plane), w, h, plane.line_size, QImage.Format.Format_RGB888).copy()
-                    self._pending = True
-                    self.frame.emit(img)
-                    if first:
-                        first = False
-                        backoff = 1.0
-                        self.first_frame.emit()
+                    frames = packet.decode()
+                    out = self._record(packet, vs, out)
+                    for frame in frames:
+                        if self._pending:
+                            continue  # GUI still busy with the previous frame: drop this one
+                        w, h = self._size_for(frame.width, frame.height)
+                        rgb = frame.reformat(width=w, height=h, format="rgb24")
+                        plane = rgb.planes[0]
+                        img = QImage(bytes(plane), w, h, plane.line_size, QImage.Format.Format_RGB888).copy()
+                        self._pending = True
+                        self.frame.emit(img)
+                        if first:
+                            first = False
+                            backoff = 1.0
+                            self.first_frame.emit()
                 if not stop.is_set():
                     self.status.emit("Stream ended, reconnecting…")
             except Exception as exc:  # noqa: BLE001
@@ -98,6 +114,7 @@ class AvStream(QObject):
                 _LOG.info("RTSP stream error: %s", exc)
                 self.status.emit("Reconnecting…")
             finally:
+                out = self._close_recording(out)
                 if container is not None:
                     try:
                         container.close()
@@ -106,3 +123,46 @@ class AvStream(QObject):
             if stop.wait(backoff):
                 break
             backoff = min(backoff * 2, 10.0)
+
+    # ---- recording (runs on the decoder thread) ---------------------------------
+    def _record(self, packet, vs, out):
+        """Copy the compressed packets into an MP4 file (no re-encoding)."""
+        path = self._rec_path
+        if out is not None and (path is None or out[3] != path):
+            out = self._close_recording(out)
+        if path is None:
+            return out
+        if out is None:
+            if not packet.is_keyframe or packet.dts is None:
+                return None  # start the file on a keyframe
+            try:
+                container = av.open(path, mode="w")
+                ostream = container.add_stream_from_template(vs)
+            except Exception as exc:  # noqa: BLE001
+                self._rec_path = None
+                self.recording_changed.emit(False, f"Could not record: {exc}")
+                return None
+            out = [container, ostream, packet.dts, path]
+            self.recording_changed.emit(True, path)
+        container, ostream, base, _ = out
+        if packet.dts is None or packet.pts is None:
+            return out
+        packet.pts -= base
+        packet.dts -= base
+        packet.stream = ostream
+        try:
+            container.mux(packet)
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("Skipping packet while recording: %s", exc)
+        return out
+
+    def _close_recording(self, out):
+        if out is not None:
+            try:
+                out[0].close()
+            except Exception as exc:  # noqa: BLE001
+                _LOG.warning("Closing recording failed: %s", exc)
+            if self._rec_path == out[3]:
+                self._rec_path = None  # stream dropped: finish this file rather than overwrite it later
+            self.recording_changed.emit(False, out[3])
+        return None

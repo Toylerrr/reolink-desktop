@@ -25,6 +25,19 @@ It is not affiliated with Reolink.
   or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (Person, Vehicle, Animal…),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day), play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+- **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
+  the last grid is restored at start-up. The tour button cycles through pages, or through cameras one by one
+  (right-click it to set the interval).
+- **Record from Live View:** the record button saves the selected camera's stream to `Videos/ReolinkDesktop` as MP4
+  (video only, no re-encoding).
+- **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, per camera,
+  with a repeat limit. A small always-on-top live pop-up of the camera appears in the corner; click it to open the camera.
+  Events are pushed by the NVR/camera when supported, otherwise polled every 3 seconds.
+- **Camera settings** (gear next to a camera): name, infrared, status LED, recording, post-motion recording time,
+  floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
+  motion-zone painter on top of a live snapshot.
+- **Synced playback** (layers button on Playback): other cameras appear under the main video showing the same moment,
+  updated every few seconds. Click cameras on the left to add them, click a small view to make it the main one.
 - Snapshots (camera button) go to `Pictures/ReolinkDesktop`. Full screen with F11, Esc to leave.
 - Passwords are stored in Windows Credential Manager or the Linux Secret Service (GNOME Keyring/KWallet) through `keyring`.
   If no keyring is available they fall back to the config file, which is only readable by your user.
@@ -66,6 +79,11 @@ PyInstaller does not cross-compile, so build on each OS:
 - **Windows:** double-click `build_windows.bat`, then run `dist\ReolinkDesktop\ReolinkDesktop.exe`.
   Zip the whole `dist\ReolinkDesktop` folder to move it to another PC.
 - **Linux:** `./build_linux.sh`, then run `dist/ReolinkDesktop/ReolinkDesktop`.
+
+## Not supported yet
+
+- **Two-way talk:** reolink_aio, the library this app is built on, has no talk/intercom support yet.
+- **Recording schedules:** editing the weekly schedule grid is not available in reolink_aio.
 
 ## Camera setup tips
 

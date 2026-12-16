@@ -105,3 +105,34 @@ class DeviceStore:
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("Keyring unavailable, storing password in config file: %s", exc)
             return False
+
+
+class Prefs:
+    """Small JSON store for UI preferences (layouts, alerts, tour)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or config_dir() / "prefs.json"
+        try:
+            self.data: dict = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+        except Exception:  # noqa: BLE001
+            self.data = {}
+
+    def get(self, key: str, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key: str, value) -> None:
+        self.data[key] = value
+        try:
+            self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        except OSError as exc:
+            _LOG.warning("Could not save preferences: %s", exc)
+
+
+PREFS: Optional[Prefs] = None
+
+
+def prefs() -> Prefs:
+    global PREFS
+    if PREFS is None:
+        PREFS = Prefs()
+    return PREFS

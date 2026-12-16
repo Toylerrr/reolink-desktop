@@ -50,6 +50,7 @@ class DeviceManager(QObject):
     devices_changed = Signal()          # list added/removed/reordered
     device_updated = Signal(str)        # status or summary changed
     message = Signal(str, bool)         # text, is_error
+    _pushed = Signal(str)               # event pushed by a device (emitted from the asyncio thread)
 
     def __init__(self, bridge: AsyncBridge, store: DeviceStore | None = None) -> None:
         super().__init__()
@@ -58,6 +59,7 @@ class DeviceManager(QObject):
         self.devices: dict[str, Device] = {}
         for cfg in self.store.load():
             self.devices[cfg.id] = Device(cfg)
+        self._pushed.connect(self._on_pushed)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
         self._timer.start(POLL_MS)
@@ -112,6 +114,7 @@ class DeviceManager(QObject):
         dev.status, dev.error = "connecting", ""
         self.device_updated.emit(dev_id)
         service = dev.service
+        service.on_push = lambda: self._pushed.emit(dev_id)
 
         def ok(summary: dict) -> None:
             if dev.service is not service:
@@ -177,6 +180,11 @@ class DeviceManager(QObject):
                 dev.polling = False
                 _LOG.debug("Poll %s failed: %s", dev.cfg.label, exc)
         return cb
+
+    def _on_pushed(self, dev_id: str) -> None:
+        dev = self.devices.get(dev_id)
+        if dev and dev.service and dev.status == "connected":
+            self.bridge.submit(dev.service.summary(), self._poll_ok(dev_id), self._poll_fail(dev_id))
 
     def refresh_now(self, dev_id: str) -> None:
         dev = self.devices.get(dev_id)

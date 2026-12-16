@@ -9,9 +9,10 @@ from typing import Optional
 
 from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QImage
-from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMenu, QVBoxLayout, QWidget
 
 from reolink_desktop.camera import LENS_OFFSET
+from reolink_desktop.config import prefs
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import icons
 from reolink_desktop.ui.common import tool_button
@@ -47,8 +48,10 @@ class LiveTile(VideoSurface):
         self.pipe.first_frame.connect(self._watchdog_stop)
         self.want_audio = False  # audio needs Qt's player; PyAV is used for video-only live view
         self.av: Optional[AvStream] = None
+        self.rec_path: Optional[str] = None
         if AV_AVAILABLE:
             self.av = AvStream(self)
+            self.av.recording_changed.connect(self._recording_changed)
             self.av.frame.connect(self._av_frame)
             self.av.first_frame.connect(self._watchdog_stop)
             self.av.status.connect(self._av_status)
@@ -106,6 +109,8 @@ class LiveTile(VideoSurface):
         )
 
     def stop(self) -> None:
+        if self.rec_path:
+            self.stop_recording()
         self._gen += 1
         self._watchdog.stop()
         self._snap_timer.stop()
@@ -133,6 +138,27 @@ class LiveTile(VideoSurface):
             self.set_frame(img)
         if self.av:
             self.av.frame_consumed()
+
+    def can_record(self) -> bool:
+        return self.mode == "stream" and self.av is not None and not self.want_audio
+
+    def start_recording(self, path: str) -> bool:
+        if not self.can_record():
+            return False
+        self.av.start_recording(path)
+        return True
+
+    def stop_recording(self) -> None:
+        if self.av:
+            self.av.stop_recording()
+
+    def _recording_changed(self, on: bool, info: str) -> None:
+        self.rec_path = info if on else None
+        self.refresh_overlay()
+        if not on and info and not info.startswith("Could not"):
+            self.manager.message.emit(f"Saved recording {info}", False)
+        elif info.startswith("Could not"):
+            self.manager.message.emit(info, True)
 
     def _av_status(self, text: str) -> None:
         if self.mode == "stream" and self.current_image() is None:
@@ -200,12 +226,15 @@ class LiveTile(VideoSurface):
         badges = [t.replace("_", "/").title() for t, on in state.get("ai", {}).items() if on]
         if state.get("motion") and not badges:
             badges = ["Motion"]
+        if self.rec_path:
+            badges = ["● REC", *badges]
         self.set_overlay(title=info["name"], badges=badges)
 
 
 class LiveView(QWidget):
     fullscreen_toggled = Signal()
     selection_changed = Signal(object)  # (dev_id, ch) or None
+    settings_requested = Signal(str, int)
 
     def __init__(self, manager: DeviceManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -275,7 +304,19 @@ class LiveView(QWidget):
         self.btn_prev.clicked.connect(lambda: self.set_page(self.page - 1))
         self.btn_next.clicked.connect(lambda: self.set_page(self.page + 1))
         self.btn_refresh.clicked.connect(self.restart_streams)
-        for w in (self.btn_layout, self.btn_prev, self.btn_next, self.btn_refresh, self.lbl_page):
+        self.btn_saved = tool_button("bookmark", "Saved layouts")
+        self.btn_saved.setPopupMode(self.btn_saved.ToolButtonPopupMode.InstantPopup)
+        self.btn_saved.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+        self.saved_menu = QMenu(self.btn_saved)
+        self.saved_menu.aboutToShow.connect(self._fill_saved_menu)
+        self.btn_saved.setMenu(self.saved_menu)
+        self.btn_tour = tool_button("tour", "Camera tour: cycle through pages / cameras", checkable=True)
+        self.btn_tour.toggled.connect(self._tour_toggled)
+        self.btn_tour.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_tour.customContextMenuRequested.connect(lambda _p: self._tour_menu())
+        self._tour_timer = QTimer(self)
+        self._tour_timer.timeout.connect(self._tour_step)
+        for w in (self.btn_layout, self.btn_saved, self.btn_tour, self.btn_prev, self.btn_next, self.btn_refresh, self.lbl_page):
             lay.addWidget(w)
         lay.addStretch(1)
         self.lbl_selected = QLabel()
@@ -297,7 +338,10 @@ class LiveView(QWidget):
         self.btn_panel.toggled.connect(self._panel_toggled)
         self.btn_full = tool_button("fullscreen", "Full screen (Esc to exit)")
         self.btn_full.clicked.connect(self.fullscreen_toggled)
-        for w in (self.cmb_quality, self.btn_snapshot, self.btn_audio, self.btn_panel, self.btn_full):
+        self.btn_record = tool_button("record", "Record selected camera to MP4", checkable=True)
+        self.btn_record.setIcon(icons.icon("record", "#c9ccd1", "#ff4d4f"))
+        self.btn_record.toggled.connect(self._record_toggled)
+        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_panel, self.btn_full):
             lay.addWidget(w)
         return bar
 
@@ -352,6 +396,7 @@ class LiveView(QWidget):
             self.tiles[i].refresh_overlay()
         self.selected_index = min(self.selected_index, self.layout_n - 1)
         self.lbl_page.setText(f"Page {self.page + 1}/{self._pages()}")
+        self._remember()
         self.btn_prev.setEnabled(self.page > 0)
         self.btn_next.setEnabled(self.page < self._pages() - 1)
         self.select_tile(self.selected_index)
@@ -397,7 +442,11 @@ class LiveView(QWidget):
         dev = self.manager.get(slot[0]) if slot else None
         info = dev.channel(slot[1]) if dev and slot else None
         self.lbl_selected.setText(f"{dev.title} · {info['name']}" if dev and info else "")
+        self.btn_record.blockSignals(True)
+        self.btn_record.setChecked(bool(self.tiles[i].rec_path))
+        self.btn_record.blockSignals(False)
         self.selection_changed.emit(slot)
+        self._remember()
 
     def _tile_double_clicked(self, i: int) -> None:
         if self.layout_n == 1:
@@ -433,7 +482,8 @@ class LiveView(QWidget):
         tile = self.tiles[i]
         menu = QMenu(self)
         if tile.slot is not None:
-            menu.addAction(icons.icon("sliders"), "Controls", lambda: self.btn_panel.setChecked(True))
+            menu.addAction(icons.icon("sliders"), "Controls (PTZ, lights)", lambda: self.btn_panel.setChecked(True))
+            menu.addAction(icons.icon("gear"), "Camera settings…", lambda: self.settings_requested.emit(*tile.slot))
             menu.addAction(icons.icon("camera"), "Save snapshot", self.save_snapshot)
             menu.addAction(icons.icon("refresh"), "Reconnect stream", tile.start)
             if tile.zoom > 1:
@@ -502,6 +552,9 @@ class LiveView(QWidget):
             self._auto_filled = True
             return
         self._auto_filled = True
+        last = prefs().get("last_view")
+        if last and self._load_view(last):
+            return
         for dev_id, dev in self.manager.devices.items():
             if dev.status != "connected":
                 continue
@@ -540,6 +593,110 @@ class LiveView(QWidget):
             self.select_tile(idx % self.layout_n)
         self.btn_panel.setChecked(True)
 
+    # ---- recording -----------------------------------------------------------------
+    def _record_toggled(self, on: bool) -> None:
+        tile = self.selected_tile()
+        if not on:
+            tile.stop_recording()
+            return
+        if tile.slot is None or not tile.can_record():
+            self.btn_record.blockSignals(True)
+            self.btn_record.setChecked(False)
+            self.btn_record.blockSignals(False)
+            why = "Select a camera first" if tile.slot is None else "Recording needs the live video stream (not snapshots, and turn audio off)"
+            self.manager.message.emit(why, True)
+            return
+        safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in tile.title).strip() or "camera"
+        path = recordings_dir() / f"{safe}_{dt.datetime.now():%Y%m%d_%H%M%S}.mp4"
+        tile.start_recording(str(path))
+        self.manager.message.emit(f"Recording {tile.title}… (starts at the next keyframe)", False)
+
+    # ---- saved layouts / last view -------------------------------------------------
+    def _view_state(self) -> dict:
+        return {"n": self.layout_n, "page": self.page, "slots": [list(s) if s else None for s in self.slots]}
+
+    def _remember(self) -> None:
+        if self._auto_filled:
+            prefs().set("last_view", self._view_state())
+
+    def _load_view(self, state: dict) -> bool:
+        slots = [tuple(s) if s and s[0] in self.manager.devices else None for s in state.get("slots", [])]
+        if not any(slots):
+            return False
+        self.slots = slots
+        self.layout_n = state.get("n", 4) if state.get("n") in LAYOUTS else 4
+        self.page = state.get("page", 0)
+        self.selected_index = 0
+        self._rebuild_grid()
+        return True
+
+    def _fill_saved_menu(self) -> None:
+        menu = self.saved_menu
+        menu.clear()
+        menu.addAction(icons.icon("plus"), "Save current layout…", self._save_layout)
+        layouts: dict = prefs().get("layouts", {})
+        if layouts:
+            menu.addSeparator()
+            for name in sorted(layouts):
+                menu.addAction(icons.icon(f"grid-{layouts[name].get('n', 4)}"), name, lambda n=name: self._apply_saved(n))
+            delete = menu.addMenu(icons.icon("trash"), "Delete layout")
+            for name in sorted(layouts):
+                delete.addAction(name, lambda n=name: self._delete_saved(n))
+
+    def _save_layout(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save layout", "Layout name:")
+        if ok and name.strip():
+            layouts = dict(prefs().get("layouts", {}))
+            layouts[name.strip()] = self._view_state()
+            prefs().set("layouts", layouts)
+            self.manager.message.emit(f"Saved layout \"{name.strip()}\"", False)
+
+    def _apply_saved(self, name: str) -> None:
+        state = prefs().get("layouts", {}).get(name)
+        if state and self._load_view(state):
+            self._remember()
+        else:
+            self.manager.message.emit("Those cameras are no longer available", True)
+
+    def _delete_saved(self, name: str) -> None:
+        layouts = dict(prefs().get("layouts", {}))
+        layouts.pop(name, None)
+        prefs().set("layouts", layouts)
+
+    # ---- tour -------------------------------------------------------------------------
+    def _tour_interval(self) -> int:
+        return int(prefs().get("tour_seconds", 15))
+
+    def _tour_menu(self) -> None:
+        menu = QMenu(self)
+        for secs in (5, 10, 15, 30, 60):
+            act = menu.addAction(f"Every {secs} s", lambda s_=secs: (prefs().set("tour_seconds", s_), self._tour_toggled(self.btn_tour.isChecked())))
+            act.setCheckable(True)
+            act.setChecked(secs == self._tour_interval())
+        menu.exec(self.btn_tour.mapToGlobal(self.btn_tour.rect().topLeft()))
+
+    def _tour_toggled(self, on: bool) -> None:
+        self._tour_timer.stop()
+        if on:
+            self._tour_timer.start(self._tour_interval() * 1000)
+            self.manager.message.emit(f"Camera tour on, every {self._tour_interval()} s (right-click the button to change)", False)
+
+    def _tour_step(self) -> None:
+        filled = [i for i, s in enumerate(self.slots) if s]
+        if not filled:
+            return
+        if self._pages() > 1:
+            self.set_page((self.page + 1) % self._pages())
+        elif len(filled) > 1:
+            # one page: show each camera full size in turn
+            if self.layout_n != 1:
+                self._prev_layout = self.layout_n
+            cur = self.page * self.layout_n + self.selected_index
+            nxt = next((i for i in filled if i > cur), filled[0])
+            self.layout_n = 1
+            self.page, self.selected_index = nxt, 0
+            self._rebuild_grid()
+
     def save_snapshot(self) -> Optional[Path]:
         tile = self.selected_tile()
         img = tile.current_image()
@@ -547,6 +704,13 @@ class LiveView(QWidget):
             self.manager.message.emit("No image to save yet", True)
             return None
         return save_image(self.manager, img, tile.title)
+
+
+def recordings_dir() -> Path:
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation) or str(Path.home())
+    path = Path(base) / "ReolinkDesktop"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def snapshot_dir() -> Path:

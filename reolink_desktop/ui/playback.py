@@ -76,6 +76,23 @@ class PlaybackView(QWidget):
         self.surface.double_clicked.connect(self._toggle_play)
         cl.addWidget(self.surface, 1)
 
+        # synced multi-camera strip: still frames of other cameras at the same moment
+        self.sync_host = QWidget()
+        self.sync_host.setStyleSheet("background:#000;")
+        self.sync_host.setFixedHeight(170)
+        self.sync_lay = QHBoxLayout(self.sync_host)
+        self.sync_lay.setContentsMargins(0, 2, 0, 0)
+        self.sync_lay.setSpacing(2)
+        self.sync_host.hide()
+        cl.addWidget(self.sync_host)
+        self.sync_slots: list[tuple[str, int]] = []
+        self.sync_tiles: list[VideoSurface] = []
+        self._sync_busy: set[int] = set()
+        self._sync_timer = QTimer(self, interval=3000)
+        self._sync_timer.timeout.connect(self._sync_tick)
+        self._pending_jump: Optional[dt.datetime] = None
+        self._sync_placeholder: Optional[VideoSurface] = None
+
         seek_bar = QWidget(objectName="bottomBar")
         sl = QHBoxLayout(seek_bar)
         sl.setContentsMargins(14, 6, 14, 0)
@@ -141,7 +158,9 @@ class PlaybackView(QWidget):
         self.btn_audio.toggled.connect(self._audio)
         self.btn_download = tool_button("download", "Download this clip (MP4)")
         self.btn_download.clicked.connect(self._download)
-        for w in (self.progress, self.cmb_method, self.btn_snapshot, self.btn_audio, self.btn_download):
+        self.btn_sync = tool_button("layers", "Synced view: show other cameras at the same moment", checkable=True)
+        self.btn_sync.toggled.connect(self._sync_toggled)
+        for w in (self.progress, self.btn_sync, self.cmb_method, self.btn_snapshot, self.btn_audio, self.btn_download):
             bl.addWidget(w)
         cl.addWidget(bar)
 
@@ -295,6 +314,9 @@ class PlaybackView(QWidget):
             self.clips = clips
             self.timeline.set_clips(clips)
             self._populate()
+            if self._pending_jump is not None:
+                when, self._pending_jump = self._pending_jump, None
+                self.jump_to(when)
 
         def fail(_e) -> None:
             if req == self._req:
@@ -527,7 +549,7 @@ class PlaybackView(QWidget):
         self.lbl_pos.setText(_fmt(pos))
         if self.current:
             when = self.current["start"] + dt.timedelta(seconds=pos)
-            self.lbl_now.setText(f"{when:%a %d %b %Y  %H:%M:%S}")
+            self.lbl_now.setText(f"{when:%d %b  %H:%M:%S}")
             self.timeline.set_position(when)
 
     def _duration(self, ms: int) -> None:
@@ -574,6 +596,114 @@ class PlaybackView(QWidget):
                 self._sim_busy = False
 
             self.manager.bridge.submit(dev.service.snapshot(self.slot[1], "sub"), done, fail)
+
+    # ---- synced multi-camera view ----------------------------------------------------
+    def sync_enabled(self) -> bool:
+        return self.btn_sync.isChecked()
+
+    def _sync_toggled(self, on: bool) -> None:
+        self.sync_host.setVisible(on)
+        if on:
+            if not self.sync_slots:
+                self._autofill_sync()
+            self._rebuild_sync()
+            self._sync_timer.start()
+            self._sync_tick()
+            self.manager.message.emit("Synced view: click cameras on the left to add them (up to 4). Click a small view to make it the main one.", False)
+        else:
+            self._sync_timer.stop()
+
+    def _autofill_sync(self) -> None:
+        if not self.slot:
+            return
+        dev = self.manager.get(self.slot[0])
+        for info in dev.channels if dev else []:
+            slot = (self.slot[0], info["channel"])
+            if slot != self.slot and info.get("online", True) and len(self.sync_slots) < 3:
+                self.sync_slots.append(slot)
+
+    def add_sync(self, dev_id: str, ch: int) -> None:
+        slot = (dev_id, ch)
+        if slot == self.slot:
+            return
+        if slot in self.sync_slots:
+            self.sync_slots.remove(slot)
+        else:
+            self.sync_slots.append(slot)
+            self.sync_slots = self.sync_slots[-4:]
+        self._rebuild_sync()
+        self._sync_tick()
+
+    def _rebuild_sync(self) -> None:
+        for t in [*self.sync_tiles, *([self._sync_placeholder] if self._sync_placeholder else [])]:
+            t.setParent(None)
+            t.deleteLater()
+        self.sync_tiles = []
+        self._sync_placeholder = None
+        self._sync_busy.clear()
+        for i, slot in enumerate(self.sync_slots):
+            t = VideoSurface()
+            t.show_border = True
+            dev = self.manager.get(slot[0])
+            info = dev.channel(slot[1]) if dev else None
+            t.set_overlay(title=info["name"] if info else "?", placeholder="Waiting for playback…")
+            t.setToolTip("Click to make this the main camera. Right-click to remove.")
+            t.clicked.connect(lambda i=i: self._promote_sync(i))
+            t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            t.customContextMenuRequested.connect(lambda _p, sl=slot: self.add_sync(*sl))
+            self.sync_lay.addWidget(t)
+            self.sync_tiles.append(t)
+        if not self.sync_slots:
+            hint = VideoSurface()
+            hint.clear("Click cameras on the left to show them here, in sync with the main video.")
+            self.sync_lay.addWidget(hint)
+            self._sync_placeholder = hint
+
+    def _now_playing(self) -> Optional[dt.datetime]:
+        if not self.current:
+            return None
+        return self.current["start"] + dt.timedelta(seconds=self._current_pos())
+
+    def _sync_tick(self) -> None:
+        if not self.sync_enabled() or not self.isVisible():
+            return
+        when = self._now_playing()
+        if when is None:
+            return
+        for i, slot in enumerate(list(self.sync_slots)):
+            if i in self._sync_busy or i >= len(self.sync_tiles):
+                continue
+            dev = self.manager.get(slot[0])
+            if not dev or not dev.service or dev.status != "connected":
+                continue
+            self._sync_busy.add(i)
+            tile = self.sync_tiles[i]
+
+            def done(data, i=i, tile=tile, when=when):
+                self._sync_busy.discard(i)
+                if data and i < len(self.sync_tiles) and self.sync_tiles[i] is tile:
+                    img = QImage.fromData(data)
+                    if not img.isNull():
+                        tile.set_frame(img)
+                        tile.set_overlay(badges=[f"{when:%H:%M:%S}"])
+
+            def fail(_e, i=i, tile=tile):
+                self._sync_busy.discard(i)
+                if i < len(self.sync_tiles) and self.sync_tiles[i] is tile and tile.current_image() is None:
+                    tile.set_overlay(placeholder="No recording at this moment")
+
+            self.manager.bridge.submit(dev.service.past_snapshot(slot[1], when), done, fail)
+
+    def _promote_sync(self, i: int) -> None:
+        if i >= len(self.sync_slots) or not self.slot:
+            return
+        when = self._now_playing()
+        new_slot = self.sync_slots[i]
+        self.sync_slots[i] = self.slot
+        self.set_channel(*new_slot)
+        self._rebuild_sync()
+        if when is not None:
+            self._pending_jump = when
 
     # ---- tools -----------------------------------------------------------------------
     def _audio(self, on: bool) -> None:

@@ -85,11 +85,40 @@ class CameraService:
             self.host = Host(cfg.host, cfg.username, cfg.password, port=cfg.port or None, use_https=cfg.use_https)
         await self.host.get_host_data()
         await self.host.get_states()
+        await self._subscribe_push()
+        return self._device_summary()
+
+    # Called (on the asyncio thread) when the device pushes an event; set by DeviceManager.
+    on_push: Optional[Callable[[], None]] = None
+
+    async def _subscribe_push(self) -> None:
+        """Ask the device to push motion/AI events over Baichuan, so alerts are instant instead of polled."""
+        bc = getattr(self.host, "baichuan", None)
+        if bc is None:
+            return
+        try:
+            bc.register_callback("reolink-desktop", self._pushed)
+            await bc.subscribe_events()
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("Event push not available: %s", exc)
+
+    def _pushed(self) -> None:
+        if self.on_push:
+            self.on_push()
+
+    async def summary(self) -> dict:
         return self._device_summary()
 
     async def disconnect(self) -> None:
         if self.host is None:
             return
+        bc = getattr(self.host, "baichuan", None)
+        if bc is not None:
+            try:
+                bc.unregister_callback("reolink-desktop")
+                await bc.unsubscribe_events()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             await self.host.logout()
         except Exception as exc:  # noqa: BLE001
@@ -321,3 +350,120 @@ class CameraService:
         finally:
             dl.close()
         return target
+
+    # ---- camera settings ----------------------------------------------------------
+    SETTING_CAPS = [
+        "isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "HDR",
+        "md_sensitivity", "ai_sensitivity", "post_rec_time", "recording", "ir_lights", "floodLight", "status_led",
+    ]
+
+    async def get_settings(self, ch: int) -> dict:
+        ch, _ = split_channel(ch)
+        h = self.host
+        caps = {c: bool(_m(h, "supported", ch, c, default=False)) for c in self.SETTING_CAPS}
+        ai_types = _m(h, "ai_supported_types", ch, default=[]) or []
+        md = getattr(h, "_md_alarm_settings", {}).get(ch, {}) if not hasattr(h, "demo_md") else h.demo_md
+        scope = md.get("scope") if isinstance(md, dict) else None
+        return {
+            "caps": caps,
+            "name": _m(h, "camera_name", ch, default=""),
+            "image": {
+                "bright": _m(h, "image_brightness", ch),
+                "contrast": _m(h, "image_contrast", ch),
+                "saturation": _m(h, "image_saturation", ch),
+                "sharpen": _m(h, "image_sharpness", ch),
+                "hue": _m(h, "image_hue", ch),
+            },
+            "daynight": _m(h, "daynight_state", ch),
+            "hdr": _m(h, "HDR_state", ch),
+            "md_sensitivity": _m(h, "md_sensitivity", ch),
+            "ai_sensitivity": {t: _m(h, "ai_sensitivity", ch, t) for t in ai_types} if caps["ai_sensitivity"] else {},
+            "post_rec": _m(h, "post_recording_time", ch),
+            "post_rec_list": _m(h, "post_recording_time_list", ch, default=[]) or [],
+            "recording": _m(h, "recording_enabled", ch),
+            "ir": _m(h, "ir_enabled", ch),
+            "status_led": _m(h, "status_led_enabled", ch),
+            "floodlight_mode": _m(h, "whiteled_mode", ch),
+            "floodlight_modes": _m(h, "whiteled_mode_list", ch, default=[]) or [],
+            "zone": dict(scope) if isinstance(scope, dict) and scope.get("table") else None,
+        }
+
+    async def apply_settings(self, ch: int, changes: dict) -> list[str]:
+        """Apply changed settings one by one; returns the names of settings that failed."""
+        ch, _ = split_channel(ch)
+        h = self.host
+        failed: list[str] = []
+
+        async def attempt(label: str, coro) -> None:
+            try:
+                await coro
+            except Exception as exc:  # noqa: BLE001
+                _LOG.warning("Setting %s failed: %s", label, exc)
+                failed.append(f"{label} ({exc})")
+
+        if "name" in changes:
+            await attempt("name", self._set_name(ch, changes["name"]))
+        if "image" in changes:
+            await attempt("image", h.set_image(ch, **changes["image"]))
+        if "daynight" in changes:
+            await attempt("day/night", h.set_daynight(ch, changes["daynight"]))
+        if "hdr" in changes:
+            await attempt("HDR", h.set_HDR(ch, changes["hdr"]))
+        if "md_sensitivity" in changes:
+            await attempt("motion sensitivity", h.set_md_sensitivity(ch, changes["md_sensitivity"]))
+        for ai_type, value in changes.get("ai_sensitivity", {}).items():
+            await attempt(f"{ai_type} sensitivity", h.set_ai_sensitivity(ch, value, ai_type))
+        if "post_rec" in changes:
+            await attempt("post-recording time", h.set_post_recording_time(ch, changes["post_rec"]))
+        if "recording" in changes:
+            await attempt("recording", h.set_recording(ch, changes["recording"]))
+        if "ir" in changes:
+            await attempt("infrared", h.set_ir_lights(ch, changes["ir"]))
+        if "status_led" in changes:
+            await attempt("status LED", h.set_status_led(ch, changes["status_led"]))
+        if "floodlight_mode" in changes:
+            await attempt("floodlight mode", h.set_whiteled(ch, mode=changes["floodlight_mode"]))
+        if "zone" in changes:
+            await attempt("motion zone", self._set_zone(ch, changes["zone"]))
+        try:
+            await h.get_states()
+        except Exception:  # noqa: BLE001
+            pass
+        return failed
+
+    async def _set_name(self, ch: int, name: str) -> None:
+        h = self.host
+        if hasattr(h, "demo_set_name"):
+            h.demo_set_name(ch, name)
+            return
+        await h.get_state("GetOsd")
+        osd = h._osd_settings.get(ch)
+        if not osd or "Osd" not in osd:
+            raise RuntimeError("renaming is not supported by this device")
+        body = [{"cmd": "SetOsd", "action": 0, "param": osd}]
+        body[0]["param"]["Osd"]["osdChannel"]["name"] = name[:31]
+        await h.send_setting(body)
+
+    async def _set_zone(self, ch: int, scope: dict) -> None:
+        """Write the motion detection area (grid of cells as a '0'/'1' table string)."""
+        h = self.host
+        if hasattr(h, "demo_md"):
+            h.demo_md["scope"] = scope
+            return
+        if h.api_version("GetMdAlarm") >= 1:
+            body = [{"cmd": "SetMdAlarm", "action": 0, "param": {"MdAlarm": {"channel": ch, "scope": scope}}}]
+        else:
+            alarm = dict(h._md_alarm_settings[ch])
+            alarm["scope"] = scope
+            body = [{"cmd": "SetAlarm", "action": 0, "param": {"Alarm": alarm}}]
+        await h.send_setting(body)
+
+    async def past_snapshot(self, ch: int, when: dt.datetime, stream: str = "sub") -> Optional[bytes]:
+        """A still frame from the recording of a channel at a moment in the past (for synced playback)."""
+        ch, prefix = split_channel(ch)
+        bc = getattr(self.host, "baichuan", None)
+        if bc is not None and find_ffmpeg():
+            return await bc.snapshot_past(ch, when, prefix + stream, find_ffmpeg())
+        if hasattr(self.host, "snapshot_past"):
+            return await self.host.snapshot_past(ch, when, prefix + stream)
+        return None

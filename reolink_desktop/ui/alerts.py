@@ -1,0 +1,247 @@
+"""Desktop notifications for motion / person / vehicle / animal events."""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication, QIcon
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
+
+from reolink_desktop.config import prefs
+from reolink_desktop.devices import DeviceManager
+from reolink_desktop.ui import icons, theme
+from reolink_desktop.ui.common import tool_button
+from reolink_desktop.ui.liveview import LiveTile
+
+ALERT_TYPES = [
+    ("people", "Person"),
+    ("vehicle", "Vehicle"),
+    ("dog_cat", "Animal"),
+    ("visitor", "Doorbell press"),
+    ("package", "Package"),
+    ("motion", "Motion (any)"),
+]
+DEFAULTS = {"enabled": True, "types": ["people", "vehicle", "dog_cat", "visitor", "package"], "cooldown": 60, "muted": [],
+            "pip": True, "pip_seconds": 30}
+
+
+class AlertPip(QWidget):
+    """Small always-on-top live view of the camera that raised an alert (bottom-right of the screen)."""
+
+    open_requested = Signal(str, int)
+
+    def __init__(self, manager: DeviceManager) -> None:
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setObjectName("pip")
+        self.setStyleSheet(f"#pip {{ background:{theme.BG}; border:1px solid {theme.ACCENT}; border-radius:8px; }}")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.resize(420, 270)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 6)
+        lay.setSpacing(4)
+        head = QHBoxLayout()
+        self.title = QLabel()
+        self.title.setStyleSheet("font-weight:600;")
+        head.addWidget(self.title, 1)
+        self.time = QLabel()
+        self.time.setStyleSheet(f"color:{theme.MUTED}; font-size:9pt;")
+        head.addWidget(self.time)
+        close = tool_button("x", "Close", size=14)
+        close.clicked.connect(self.dismiss)
+        head.addWidget(close)
+        lay.addLayout(head)
+        self.tile = LiveTile(manager)
+        self.tile.show_border = False
+        self.tile.setToolTip("Click to open this camera in the app")
+        self.tile.clicked.connect(lambda: self.tile.slot and self.open_requested.emit(*self.tile.slot))
+        lay.addWidget(self.tile, 1)
+        self._timer = QTimer(self, singleShot=True)
+        self._timer.timeout.connect(self.dismiss)
+
+    def show_alert(self, slot: tuple[str, int], title: str, seconds: int) -> None:
+        self.title.setText(title)
+        self.time.setText(time.strftime("%H:%M:%S"))
+        self.tile.assign(slot, "sub")
+        self.tile.refresh_overlay()
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(screen.right() - self.width() - 16, screen.bottom() - self.height() - 16)
+        self.show()
+        self.raise_()
+        self._timer.start(seconds * 1000)
+
+    def dismiss(self) -> None:
+        self._timer.stop()
+        self.tile.assign(None, "sub")
+        self.hide()
+
+
+
+class Alerts(QObject):
+    open_camera = Signal(str, int)
+
+    def __init__(self, manager: DeviceManager, window) -> None:
+        super().__init__(window)
+        self.manager = manager
+        self.window = window
+        self._state: dict[tuple[str, int, str], bool] = {}
+        self._last: dict[tuple[str, int, str], float] = {}
+        self._last_click: tuple[str, int] | None = None
+        self.tray = QSystemTrayIcon(QIcon(icons.pixmap("camera", theme.ACCENT, 64, 1)), window)
+        self.tray.setToolTip("Reolink Desktop")
+        self.tray.activated.connect(lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self._show_window())
+        self.tray.messageClicked.connect(self._message_clicked)
+        menu = QMenu()
+        menu.addAction("Open Reolink Desktop", self._show_window)
+        self.toggle_action = QAction("Desktop alerts on", menu, checkable=True)
+        self.toggle_action.setChecked(self.settings()["enabled"])
+        self.toggle_action.toggled.connect(lambda on: self.update_settings(enabled=on))
+        menu.addAction(self.toggle_action)
+        menu.addSeparator()
+        menu.addAction("Quit", window.close)
+        self.tray.setContextMenu(menu)
+        self._tray_menu = menu
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+        manager.device_updated.connect(self._device_updated)
+        self.pip = AlertPip(manager)
+        self.pip.open_requested.connect(self._pip_open)
+
+    # ---- settings -----------------------------------------------------------
+    def settings(self) -> dict:
+        return {**DEFAULTS, **prefs().get("alerts", {})}
+
+    def update_settings(self, **changes) -> None:
+        s = self.settings()
+        s.update(changes)
+        prefs().set("alerts", s)
+        self.toggle_action.blockSignals(True)
+        self.toggle_action.setChecked(s["enabled"])
+        self.toggle_action.blockSignals(False)
+
+    def build_menu(self, menu: QMenu) -> None:
+        """Fill the bell-button menu."""
+        menu.clear()
+        s = self.settings()
+        act = menu.addAction("Desktop alerts")
+        act.setCheckable(True)
+        act.setChecked(s["enabled"])
+        act.toggled.connect(lambda on: self.update_settings(enabled=on))
+        menu.addSeparator()
+        for key, label in ALERT_TYPES:
+            a = menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(key in s["types"])
+            a.setEnabled(s["enabled"])
+            a.toggled.connect(lambda on, k=key: self._toggle_type(k, on))
+        menu.addSeparator()
+        pip = menu.addAction("Pop up live video of the camera")
+        pip.setCheckable(True)
+        pip.setChecked(s["pip"])
+        pip.toggled.connect(lambda on: self.update_settings(pip=on))
+        pip_time = menu.addMenu("Keep the pop-up open for…")
+        for secs in (10, 30, 60, 120):
+            a = pip_time.addAction(f"{secs} s")
+            a.setCheckable(True)
+            a.setChecked(s["pip_seconds"] == secs)
+            a.triggered.connect(lambda _=False, v=secs: self.update_settings(pip_seconds=v))
+        menu.addSeparator()
+        cool = menu.addMenu("Repeat alerts for a camera at most every…")
+        for secs in (0, 30, 60, 300, 900):
+            a = cool.addAction("Every event" if secs == 0 else (f"{secs} s" if secs < 60 else f"{secs // 60} min"))
+            a.setCheckable(True)
+            a.setChecked(s["cooldown"] == secs)
+            a.triggered.connect(lambda _=False, v=secs: self.update_settings(cooldown=v))
+        mute = menu.addMenu("Cameras")
+        for dev_id, dev in self.manager.devices.items():
+            for info in dev.channels:
+                key = f"{dev_id}:{info['channel']}"
+                a = mute.addAction(f"{dev.title} · {info['name']}")
+                a.setCheckable(True)
+                a.setChecked(key not in s["muted"])
+                a.toggled.connect(lambda on, k=key: self._toggle_mute(k, on))
+        menu.addSeparator()
+        menu.addAction("Send a test alert", self._test_alert)
+
+    def _toggle_type(self, key: str, on: bool) -> None:
+        types = set(self.settings()["types"])
+        types.add(key) if on else types.discard(key)
+        self.update_settings(types=sorted(types))
+
+    def _toggle_mute(self, key: str, on: bool) -> None:
+        muted = set(self.settings()["muted"])
+        muted.discard(key) if on else muted.add(key)
+        self.update_settings(muted=sorted(muted))
+
+    # ---- detection --------------------------------------------------------------
+    def _device_updated(self, dev_id: str) -> None:
+        dev = self.manager.get(dev_id)
+        if dev is None or dev.status != "connected":
+            return
+        s = self.settings()
+        seen_real: set[int] = set()
+        for info in dev.channels:
+            base = info.get("base", info["channel"])
+            if base in seen_real:
+                continue  # the second lens of a dual-lens camera shares the same events
+            seen_real.add(base)
+            st = info.get("state", {})
+            current = {"motion": bool(st.get("motion")), **{k: bool(v) for k, v in st.get("ai", {}).items()}}
+            fired = []
+            for kind, on in current.items():
+                key = (dev_id, info["channel"], kind)
+                was = self._state.get(key, False)
+                self._state[key] = on
+                if on and not was:
+                    fired.append(kind)
+            if not fired or not s["enabled"] or f"{dev_id}:{info['channel']}" in s["muted"]:
+                continue
+            wanted = [k for k in fired if k in s["types"] and k != "motion"]
+            if not wanted and "motion" in fired and "motion" in s["types"]:
+                wanted = ["motion"]
+            if not wanted:
+                continue
+            ck = (dev_id, info["channel"], "any")
+            now = time.monotonic()
+            if now - self._last.get(ck, -1e9) < s["cooldown"]:
+                continue
+            self._last[ck] = now
+            labels = dict(ALERT_TYPES)
+            what = ", ".join(labels.get(k, k).replace(" (any)", "") for k in wanted)
+            name = info["name"].replace(" (Wide)", "")
+            title = f"{what} – {name}"
+            if s["pip"]:
+                self.pip.show_alert((dev_id, info["channel"]), title, s["pip_seconds"])
+            self._notify(title, f"{dev.title} · {time.strftime('%H:%M:%S')}", (dev_id, info["channel"]))
+
+    def _notify(self, title: str, text: str, target) -> None:
+        self._last_click = target
+        if self.tray.isVisible():
+            self.tray.showMessage(title, text, QSystemTrayIcon.MessageIcon.Information, 8000)
+        else:
+            self.manager.message.emit(f"{title}  ({text})", False)
+
+    def _pip_open(self, dev_id: str, ch: int) -> None:
+        self.pip.dismiss()
+        self._show_window()
+        self.open_camera.emit(dev_id, ch)
+
+    def _message_clicked(self) -> None:
+        self._show_window()
+        if self._last_click:
+            self.open_camera.emit(*self._last_click)
+
+    def _show_window(self) -> None:
+        self.window.showNormal()
+        self.window.raise_()
+        self.window.activateWindow()
+
+    def _test_alert(self) -> None:
+        for dev_id, dev in self.manager.devices.items():
+            if dev.status == "connected" and dev.channels:
+                ch = dev.channels[0]
+                if self.settings()["pip"]:
+                    self.pip.show_alert((dev_id, ch["channel"]), f"Test alert – {ch['name']}", self.settings()["pip_seconds"])
+                self._notify("Test alert", f"{dev.title} · {ch['name']}", (dev_id, ch["channel"]))
+                return
+        self._notify("Test alert", "Alerts are working.", None)

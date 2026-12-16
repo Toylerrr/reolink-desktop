@@ -52,7 +52,7 @@ class ChannelRow(QFrame):
         self.motion.setToolTip("Motion detected")
         self.motion.setVisible(False)
         lay.addWidget(self.motion)
-        gear = tool_button("gear", "Controls", size=16)
+        gear = tool_button("gear", "Camera settings", size=16)
         gear.clicked.connect(self.settings)
         gear.setEnabled(online)
         lay.addWidget(gear)
