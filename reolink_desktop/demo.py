@@ -24,7 +24,7 @@ class DemoHost:
         self.rtsp_port = 554
         self._names = {0: "Front Door", 1: "Driveway PTZ"}
         self._caps = {
-            0: {"ir_lights", "floodLight", "status_led", "siren_play", "recording"},
+            0: {"ir_lights", "floodLight", "status_led", "siren_play", "recording", "privacy_mask"},
             1: {"ir_lights", "pan_tilt", "zoom_basic", "ptz", "ptz_speed", "ptz_presets", "ptz_patrol", "recording", "manual_record", "autotrack_stream"},
         }
         self._state = {
@@ -201,6 +201,12 @@ class DemoHost:
             self._state[ch]["fl"] = state
         if brightness is not None:
             self._state[ch]["flb"] = brightness
+
+    def privacy_mask_enabled(self, ch, sub_channel=None):
+        return self._state[ch].get("mask", False)
+
+    async def set_privacy_mask(self, ch, enable, sub_channel=None):
+        self._state[ch]["mask"] = enable
 
     async def set_status_led(self, ch, on):
         self._state[ch]["led"] = on

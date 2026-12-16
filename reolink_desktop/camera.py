@@ -355,6 +355,7 @@ class CameraService:
     SETTING_CAPS = [
         "isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "HDR",
         "md_sensitivity", "ai_sensitivity", "post_rec_time", "recording", "ir_lights", "floodLight", "status_led",
+        "privacy_mask",
     ]
 
     async def get_settings(self, ch: int) -> dict:
@@ -383,6 +384,7 @@ class CameraService:
             "recording": _m(h, "recording_enabled", ch),
             "ir": _m(h, "ir_enabled", ch),
             "status_led": _m(h, "status_led_enabled", ch),
+            "privacy_mask": _m(h, "privacy_mask_enabled", ch),
             "floodlight_mode": _m(h, "whiteled_mode", ch),
             "floodlight_modes": _m(h, "whiteled_mode_list", ch, default=[]) or [],
             "zone": dict(scope) if isinstance(scope, dict) and scope.get("table") else None,
@@ -421,6 +423,8 @@ class CameraService:
             await attempt("infrared", h.set_ir_lights(ch, changes["ir"]))
         if "status_led" in changes:
             await attempt("status LED", h.set_status_led(ch, changes["status_led"]))
+        if "privacy_mask" in changes:
+            await attempt("privacy mask", h.set_privacy_mask(ch, changes["privacy_mask"]))
         if "floodlight_mode" in changes:
             await attempt("floodlight mode", h.set_whiteled(ch, mode=changes["floodlight_mode"]))
         if "zone" in changes:

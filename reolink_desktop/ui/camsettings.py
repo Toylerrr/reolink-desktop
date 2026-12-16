@@ -151,7 +151,8 @@ class CameraSettingsDialog(QDialog):
         self.ed_name.setMaxLength(31)
         gf.addRow("Camera name", self.ed_name)
         self.toggles: dict[str, ToggleSwitch] = {}
-        for key, label, cap in (("ir", "Infrared (auto)", "ir_lights"), ("status_led", "Status LED", "status_led"), ("recording", "Scheduled recording", "recording")):
+        for key, label, cap in (("ir", "Infrared (auto)", "ir_lights"), ("status_led", "Status LED", "status_led"), ("recording", "Scheduled recording", "recording"),
+                                 ("privacy_mask", "Privacy mask", "privacy_mask")):
             if caps.get(cap) and data.get(key) is not None:
                 t = ToggleSwitch()
                 t.setChecked(bool(data[key]))
