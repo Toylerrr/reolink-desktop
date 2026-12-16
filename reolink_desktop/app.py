@@ -1,0 +1,241 @@
+"""Main window and entry point."""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from reolink_desktop import __version__
+from reolink_desktop.bridge import AsyncBridge
+from reolink_desktop.config import DeviceConfig
+from reolink_desktop.devices import DeviceManager
+from reolink_desktop.media import hide_subprocess_windows
+from reolink_desktop.ui import icons, theme
+from reolink_desktop.ui.common import tool_button
+from reolink_desktop.ui.dialogs import DeviceDialog, DeviceInfoDialog
+from reolink_desktop.ui.liveview import LiveView, snapshot_dir
+from reolink_desktop.ui.playback import PlaybackView
+from reolink_desktop.ui.sidebar import Sidebar
+
+APP_NAME = "Reolink Desktop"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, manager: DeviceManager) -> None:
+        super().__init__()
+        self.manager = manager
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(icons.pixmap("camera", theme.ACCENT, 64, 1)))
+        self.resize(1440, 860)
+        self.setMinimumSize(980, 600)
+
+        central = QWidget(objectName="central")
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.top = self._build_top_bar()
+        root.addWidget(self.top)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.sidebar = Sidebar(manager)
+        body.addWidget(self.sidebar)
+        self.stack = QStackedWidget()
+        self.live = LiveView(manager)
+        self.playback = PlaybackView(manager)
+        self.stack.addWidget(self.live)
+        self.stack.addWidget(self.playback)
+        body.addWidget(self.stack, 1)
+        root.addLayout(body, 1)
+        self.setCentralWidget(central)
+
+        self.sidebar.channel_activated.connect(self._channel_activated)
+        self.sidebar.channel_settings.connect(self._channel_settings)
+        self.sidebar.add_requested.connect(self.add_device)
+        self.sidebar.device_action.connect(self._device_action)
+        self.live.selection_changed.connect(self._live_selection)
+        self.live.fullscreen_toggled.connect(self.toggle_fullscreen)
+        manager.message.connect(self._message)
+
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._exit_fullscreen)
+        QShortcut(QKeySequence(Qt.Key.Key_F11), self, activated=self.toggle_fullscreen)
+        self.statusBar().showMessage("Ready")
+
+        if not manager.devices:
+            QTimer.singleShot(300, self.add_device)
+
+    # ---- top bar ---------------------------------------------------------------
+    def _build_top_bar(self) -> QWidget:
+        bar = QWidget(objectName="topBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar.setFixedHeight(64)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(24, 0, 16, 0)
+        brand = QLabel(APP_NAME, objectName="brand")
+        brand.setFixedWidth(250)
+        lay.addWidget(brand)
+        lay.addStretch(1)
+        self.tabs = QButtonGroup(self)
+        for i, text in enumerate(("Live View", "Playback")):
+            b = QPushButton(text, objectName="navTab")
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setChecked(i == 0)
+            self.tabs.addButton(b, i)
+            lay.addWidget(b)
+        self.tabs.idClicked.connect(self.switch_tab)
+        lay.addStretch(1)
+        right = QWidget()
+        right.setFixedWidth(250)
+        rl = QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addStretch(1)
+        for name, tip, slot in (
+            ("plus", "Add device", self.add_device),
+            ("image", "Open snapshots folder", self._open_snapshots),
+            ("info", "About", self._about),
+        ):
+            b = tool_button(name, tip, size=22)
+            b.clicked.connect(slot)
+            rl.addWidget(b)
+        lay.addWidget(right)
+        return bar
+
+    def switch_tab(self, index: int) -> None:
+        self.tabs.button(index).setChecked(True)
+        self.stack.setCurrentIndex(index)
+        if index == 1:
+            self.live.stop_all()
+            slot = self.live.selected_tile().slot
+            if slot and self.playback.slot is None:
+                self.playback.set_channel(*slot)
+                self.sidebar.set_selected(slot)
+        else:
+            self.playback.stop(keep_current=True)
+            self.live.resume()
+            self.sidebar.set_selected(self.live.selected_tile().slot)
+
+    # ---- sidebar actions -----------------------------------------------------------
+    def _channel_activated(self, dev_id: str, ch: int) -> None:
+        if self.stack.currentIndex() == 0:
+            self.live.show_channel(dev_id, ch)
+        else:
+            self.playback.set_channel(dev_id, ch)
+
+    def _channel_settings(self, dev_id: str, ch: int) -> None:
+        if self.stack.currentIndex() != 0:
+            self.switch_tab(0)
+        self.live.open_panel_for(dev_id, ch)
+
+    def _live_selection(self, slot) -> None:
+        if self.stack.currentIndex() == 0:
+            self.sidebar.set_selected(slot)
+
+    def add_device(self) -> None:
+        dlg = DeviceDialog(self)
+        if dlg.exec():
+            cfg: DeviceConfig = dlg.config()
+            self.manager.add(cfg)
+
+    def _device_action(self, action: str, dev_id: str) -> None:
+        dev = self.manager.get(dev_id)
+        if dev is None:
+            return
+        if action == "reconnect":
+            self.manager.disconnect_device(dev_id)
+            self.manager.connect_device(dev_id)
+        elif action == "info":
+            DeviceInfoDialog(dev, self).exec()
+        elif action == "edit":
+            dlg = DeviceDialog(self, dev.cfg)
+            if dlg.exec():
+                self.manager.update_config(dlg.config())
+        elif action == "remove":
+            if QMessageBox.question(self, "Remove device", f"Remove {dev.title} from this app?") == QMessageBox.StandardButton.Yes:
+                self.manager.remove(dev_id)
+
+    # ---- misc ------------------------------------------------------------------------
+    def _message(self, text: str, error: bool) -> None:
+        self.statusBar().setStyleSheet(f"color:{theme.DANGER if error else theme.MUTED};")
+        self.statusBar().showMessage(text, 8000)
+
+    def toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self._exit_fullscreen()
+        else:
+            self.top.hide()
+            self.sidebar.hide()
+            self.statusBar().hide()
+            self.showFullScreen()
+
+    def _exit_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+            self.top.show()
+            self.sidebar.show()
+            self.statusBar().show()
+
+    def _open_snapshots(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(snapshot_dir())))
+
+    def _about(self) -> None:
+        QMessageBox.about(
+            self,
+            f"About {APP_NAME}",
+            f"<b>{APP_NAME}</b> {__version__}<br>An unofficial desktop client for Reolink cameras and NVRs, "
+            "built on <a href='https://github.com/starkillerOG/reolink_aio'>reolink_aio</a> and Qt (PySide6).<br><br>"
+            "Not affiliated with Reolink.",
+        )
+
+    def closeEvent(self, e) -> None:  # noqa: N802
+        self.live.stop_all()
+        self.playback.stop()
+        self.manager.shutdown()
+        super().closeEvent(e)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="reolink-desktop", description="Desktop client for Reolink cameras and NVRs")
+    parser.add_argument("--demo", action="store_true", help="add a simulated NVR so you can try the app without hardware")
+    parser.add_argument("--debug", action="store_true", help="verbose logging")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if not args.debug:
+        logging.getLogger("reolink_aio").setLevel(logging.WARNING)
+
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("ReolinkDesktop")
+    theme.apply(app)
+
+    hide_subprocess_windows()
+    bridge = AsyncBridge()
+    manager = DeviceManager(bridge)
+    if args.demo and not any(d.cfg.demo for d in manager.devices.values()):
+        manager.add(DeviceConfig(host="demo", name="Demo NVR", demo=True))
+    win = MainWindow(manager)
+    win.show()
+    manager.connect_all()
+    code = app.exec()
+    bridge.stop()
+    return code

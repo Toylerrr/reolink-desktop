@@ -1,0 +1,242 @@
+"""Full-day recording timeline: zoom with the wheel or +/-, drag to pan, click to jump."""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Optional
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from reolink_desktop.ui import theme
+
+DAY = 86400.0
+MIN_SPAN = 120.0  # most zoomed in: 2 minutes across the widget
+TICK_STEPS = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800]
+
+# Event colours, most important first (a clip is drawn in the colour of its most important trigger).
+EVENT_COLORS = [
+    ("Person", "#ff8a3d"),
+    ("Vehicle", "#b07cff"),
+    ("Animal", "#2ec4b6"),
+    ("Doorbell", "#ffd23f"),
+    ("Package", "#ffd23f"),
+    ("Motion", "#35c46a"),
+]
+RECORD_COLOR = "#3d6fb6"
+
+
+def clip_color(triggers: list[str]) -> str:
+    for name, color in EVENT_COLORS:
+        if name in triggers:
+            return color
+    return RECORD_COLOR
+
+
+class DayTimeline(QWidget):
+    jump_requested = Signal(object)  # datetime
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(92)
+        self.setMaximumHeight(92)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.day: Optional[dt.date] = None
+        self.tz: Optional[dt.tzinfo] = None
+        self.spans: list[tuple[float, float, str]] = []  # (start s, end s, colour)
+        self.position: Optional[float] = None  # seconds of day
+        self.view_start = 0.0
+        self.view_span = DAY
+        self._press_x: Optional[float] = None
+        self._press_view = 0.0
+        self._dragged = False
+        self._hover: Optional[float] = None
+        self.loading = False
+
+    # ---- data ------------------------------------------------------------
+    def _midnight(self) -> dt.datetime:
+        return dt.datetime.combine(self.day or dt.date.today(), dt.time.min, tzinfo=self.tz)
+
+    def to_seconds(self, when: dt.datetime) -> float:
+        if self.tz is None and when.tzinfo is not None:
+            when = when.replace(tzinfo=None)
+        return (when - self._midnight()).total_seconds()
+
+    def to_datetime(self, seconds: float) -> dt.datetime:
+        return self._midnight() + dt.timedelta(seconds=seconds)
+
+    def set_day(self, day: dt.date) -> None:
+        self.day = day
+        self.spans = []
+        self.position = None
+        self.loading = True
+        self.update()
+
+    def set_clips(self, clips: list[dict]) -> None:
+        self.loading = False
+        if clips:
+            self.tz = clips[0]["start"].tzinfo
+        spans = []
+        for c in clips:
+            s = max(0.0, self.to_seconds(c["start"]))
+            e = min(DAY, self.to_seconds(c["end"]))
+            if e > s:
+                spans.append((s, e, clip_color(c["triggers"])))
+        # draw plain recordings first so events end up on top
+        spans.sort(key=lambda t: (t[2] != RECORD_COLOR, t[0]))
+        self.spans = spans
+        self.update()
+
+    def set_position(self, when: Optional[dt.datetime]) -> None:
+        self.position = None if when is None else self.to_seconds(when)
+        if self.position is not None and self._press_x is None:
+            # keep the playhead in view when zoomed in
+            if not (self.view_start <= self.position <= self.view_start + self.view_span):
+                self.view_start = self._clamp_start(self.position - self.view_span * 0.25)
+        self.update()
+
+    # ---- view ------------------------------------------------------------------
+    def _clamp_start(self, start: float) -> float:
+        return max(0.0, min(DAY - self.view_span, start))
+
+    def _x_for(self, seconds: float) -> float:
+        return (seconds - self.view_start) / self.view_span * self.width()
+
+    def _sec_for(self, x: float) -> float:
+        return max(0.0, min(DAY - 1, self.view_start + x / max(1, self.width()) * self.view_span))
+
+    def zoom(self, factor: float, anchor_x: Optional[float] = None) -> None:
+        if anchor_x is None:
+            anchor_x = self._x_for(self.position) if self.position is not None else self.width() / 2
+        anchor = self._sec_for(anchor_x)
+        self.view_span = max(MIN_SPAN, min(DAY, self.view_span * factor))
+        self.view_start = self._clamp_start(anchor - anchor_x / max(1, self.width()) * self.view_span)
+        self.update()
+
+    def fit_day(self) -> None:
+        self.view_start, self.view_span = 0.0, DAY
+        self.update()
+
+    # ---- input -------------------------------------------------------------------
+    def wheelEvent(self, e) -> None:  # noqa: N802
+        delta = e.angleDelta().y() or e.angleDelta().x()
+        if delta:
+            self.zoom(0.8 if delta > 0 else 1.25, e.position().x())
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._press_x = e.position().x()
+            self._press_view = self.view_start
+            self._dragged = False
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        x = e.position().x()
+        self._hover = self._sec_for(x)
+        if self._press_x is not None:
+            dx = x - self._press_x
+            if abs(dx) > 4:
+                self._dragged = True
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._dragged:
+                self.view_start = self._clamp_start(self._press_view - dx / max(1, self.width()) * self.view_span)
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if e.button() != Qt.MouseButton.LeftButton or self._press_x is None:
+            return
+        if not self._dragged and self.day is not None:
+            self.jump_requested.emit(self.to_datetime(self._sec_for(e.position().x())))
+        self._press_x = None
+        self._dragged = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def leaveEvent(self, _e) -> None:  # noqa: N802
+        self._hover = None
+        self.update()
+
+    # ---- painting ---------------------------------------------------------------------
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(theme.BG))
+        f = QFont(self.font())
+        f.setPointSizeF(8)
+        p.setFont(f)
+        fm = p.fontMetrics()
+
+        track = QRectF(0, 26, w, 30)
+        p.fillRect(track, QColor(theme.PANEL_2))
+
+        # recorded spans
+        for s, e, color in self.spans:
+            if e < self.view_start or s > self.view_start + self.view_span:
+                continue
+            x1, x2 = self._x_for(s), self._x_for(e)
+            p.fillRect(QRectF(x1, track.top() + 3, max(1.5, x2 - x1), track.height() - 6), QColor(color))
+
+        # ticks + labels
+        step = next((st for st in TICK_STEPS if self.view_span / st <= max(4, w / 70)), TICK_STEPS[-1])
+        first = int(self.view_start // step) * step
+        t = first
+        p.setPen(QColor(theme.MUTED))
+        while t <= self.view_start + self.view_span:
+            x = self._x_for(t)
+            if 0 <= x <= w:
+                p.setPen(QPen(QColor("#3a404c"), 1))
+                p.drawLine(QPointF(x, track.top() - 4), QPointF(x, track.top()))
+                p.setPen(QColor(theme.MUTED))
+                label = _label(t, step)
+                lw = fm.horizontalAdvance(label)
+                p.drawText(QPointF(min(max(2, x - lw / 2), w - lw - 2), track.top() - 8), label)
+            t += step
+
+        # hover marker
+        if self._hover is not None and self._press_x is None:
+            x = self._x_for(self._hover)
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+            p.drawLine(QPointF(x, track.top()), QPointF(x, track.bottom()))
+            label = _label(self._hover, 1)
+            lw = fm.horizontalAdvance(label) + 10
+            r = QRectF(min(max(0, x - lw / 2), w - lw), track.bottom() + 3, lw, fm.height() + 4)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(theme.HOVER))
+            p.drawRoundedRect(r, 3, 3)
+            p.setPen(QColor(theme.TEXT))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, label)
+
+        # playhead
+        if self.position is not None:
+            x = self._x_for(self.position)
+            if -2 <= x <= w + 2:
+                p.setPen(QPen(QColor(theme.DANGER), 2))
+                p.drawLine(QPointF(x, track.top() - 6), QPointF(x, track.bottom() + 2))
+                p.setBrush(QColor(theme.DANGER))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(x, track.top() - 6), 4, 4)
+
+        if self.loading or not self.spans:
+            p.setPen(QColor(theme.MUTED))
+            p.drawText(track, Qt.AlignmentFlag.AlignCenter, "Loading recordings…" if self.loading else "No recordings on this day")
+
+        # legend
+        x = 4.0
+        y = h - 4
+        for name, color in [("Recording", RECORD_COLOR), ("Motion", "#35c46a"), ("Person", "#ff8a3d"), ("Vehicle", "#b07cff"), ("Animal", "#2ec4b6")]:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(QRectF(x, y - 7, 10, 6), 2, 2)
+            p.setPen(QColor(theme.MUTED))
+            p.drawText(QPointF(x + 14, y), name)
+            x += 22 + fm.horizontalAdvance(name)
+
+
+def _label(seconds: float, step: float) -> str:
+    seconds = int(seconds) % int(DAY)
+    hh, rem = divmod(seconds, 3600)
+    mm, ss = divmod(rem, 60)
+    if step < 60:
+        return f"{hh:02d}:{mm:02d}:{ss:02d}"
+    return f"{hh:02d}:{mm:02d}"

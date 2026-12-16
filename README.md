@@ -1,0 +1,91 @@
+# Reolink Desktop
+
+An unofficial desktop client for Reolink cameras, NVRs and Home Hubs. It runs on **Windows and Linux** and is built on
+[reolink_aio](https://github.com/starkillerOG/reolink_aio), the library Home Assistant uses, with a Qt (PySide6) interface.
+It is not affiliated with Reolink.
+
+## Features
+
+- **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
+  channels (online and offline), and a red dot shows live motion or AI detection.
+- **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
+  for single view. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
+  Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.
+  They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
+  tile switches that tile to Qt's player so you can hear it.
+- **Controls panel** (sliders button or a channel's gear): PTZ pad (hold to move), zoom, speed, presets, patrol,
+  infrared, floodlight with brightness, status LED, scheduled and manual recording, siren, and motion/person/vehicle/animal indicators.
+- **Dual-lens cameras** (TrackMix on an NVR) show up as two channels, "(Wide)" and "(Tracking)". Put both in the grid,
+  or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
+- **Playback:** calendar with recorded days highlighted, clip list with event type filter (Person, Vehicle, Animal…),
+  a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day), play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+- Snapshots (camera button) go to `Pictures/ReolinkDesktop`. Full screen with F11, Esc to leave.
+- Passwords are stored in Windows Credential Manager or the Linux Secret Service (GNOME Keyring/KWallet) through `keyring`.
+  If no keyring is available they fall back to the config file, which is only readable by your user.
+- `--demo` adds a simulated NVR so you can try every screen without a camera.
+
+## Run from source
+
+You need Python 3.11 or newer.
+
+### Windows
+
+1. Install Python from <https://www.python.org/downloads/> (tick "Add python.exe to PATH").
+2. Double-click `run.bat`. The first run creates a `.venv` folder and installs the packages, which takes a minute.
+
+Or in PowerShell:
+
+```powershell
+cd "C:\Users\<you>\Desktop\Reolink Python"
+py -3 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python run_app.py
+```
+
+### Linux
+
+```bash
+cd reolink-desktop
+./run.sh            # creates .venv on first run
+# or: ./run.sh --demo
+```
+
+On Debian/Ubuntu you may need `sudo apt install python3-venv libxcb-cursor0 libegl1` for Qt.
+For audio and some hardware video decoding, PulseAudio/PipeWire and VA-API are used when present.
+
+## Build a standalone app (no Python needed to run it)
+
+PyInstaller does not cross-compile, so build on each OS:
+
+- **Windows:** double-click `build_windows.bat`, then run `dist\ReolinkDesktop\ReolinkDesktop.exe`.
+  Zip the whole `dist\ReolinkDesktop` folder to move it to another PC.
+- **Linux:** `./build_linux.sh`, then run `dist/ReolinkDesktop/ReolinkDesktop`.
+
+## Camera setup tips
+
+- Use the camera/NVR admin account or a user with enough rights. Port can stay on Auto.
+- In the Reolink app or web UI, under **Network → Advanced → Port Settings**, enable **RTSP** for live streams and
+  **HTTP/HTTPS** for the API. Playback on NVRs also uses **RTMP**/FLV on the NVR.
+- Playback (Auto) downloads the recording over the Baichuan protocol (port 9000, the one the official app uses),
+  remuxes it with a bundled ffmpeg and plays it while it downloads, so you can seek. Downloads use the same path.
+  If a recording still won't play, switch **Auto** in the playback toolbar to FLV, MP4 or RTMP and click the clip again.
+- Battery cameras have no RTSP and are shown with snapshots.
+
+## Project layout
+
+```
+run_app.py                 entry point (also used by PyInstaller)
+reolink_desktop/
+  app.py                   main window, top tabs, command line
+  bridge.py                asyncio loop in a worker thread, results back to Qt
+  camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
+  devices.py               saved devices, connections, 3 s polling of motion/AI state
+  config.py                devices.json + keyring
+  media.py                 ffmpeg lookup + local HLS server for playback
+  demo.py                  simulated NVR for --demo
+  ui/                      theme, icons, sidebar, live view, controls panel, playback, dialogs
+```
+
+Settings live in `%LOCALAPPDATA%\ReolinkDesktop\Reolink Desktop\devices.json` on Windows and
+`~/.config/ReolinkDesktop/Reolink Desktop/devices.json` on Linux.
+Run with `--debug` for detailed logs.
