@@ -32,6 +32,8 @@ CMD_TALK = 202
 ADPCM_MAGIC = 0x62773130        # "01wb"
 ADPCM_DATA_MAGIC = 0x0100
 MEDIA_PAD = 8
+HEADER_MAGIC = "f0debc0a"   # Baichuan message magic (same as reolink_aio)
+PREBUFFER_BLOCKS = 4        # ~250 ms of audio held back before the first packet
 
 BINARY_EXTENSION_XML = """<?xml version="1.0" encoding="UTF-8" ?>
 <Extension version="1.1">
@@ -224,6 +226,7 @@ class TalkSession:
         self._mess_id: Optional[int] = None
         self.error: Optional[str] = None
         self.active = False
+        self.sent = 0
 
     @property
     def baichuan(self):
@@ -261,25 +264,66 @@ class TalkSession:
         if self.active:
             self.loop.call_soon_threadsafe(self._queue.put_nowait, pcm)
 
+    def _raw_write(self, payload: bytes, ext: str) -> bool:
+        """Write one talk packet without waiting for the camera's acknowledgement.
+
+        Waiting for each reply (one network round trip per 64 ms block, longer through an NVR) made
+        the audio fall behind and stutter. The camera's replies to these packets are simply dropped.
+        """
+        bc = self.baichuan
+        conn = getattr(bc, "_connection", None)
+        aes = getattr(bc, "_aes_encrypt", None)
+        if conn is None or aes is None or not hasattr(conn, "_write") or not getattr(bc, "_logged_in", True):
+            return False
+        ext_bytes = aes(ext.encode("utf8"))
+        mess_len = len(ext_bytes) + len(payload)
+        header = (
+            bytes.fromhex(HEADER_MAGIC)
+            + CMD_TALK.to_bytes(4, "little")
+            + mess_len.to_bytes(4, "little")
+            + (self.ch + 1).to_bytes(1, "little") + self._mess_id.to_bytes(3, "little")
+            + bytes.fromhex("0000" + "1464")
+            + len(ext_bytes).to_bytes(4, "little")
+        )
+        conn._write(header + ext_bytes + payload, CMD_TALK, None)
+        return True
+
     async def _sender(self) -> None:
         bc = self.baichuan
         ext = BINARY_EXTENSION_XML.format(channel=self.ch)
         play_until = time.monotonic()
+        prebuffer: list[bytes] = []
+        started = False
+        raw_ok = True
         try:
             while True:
                 pcm = await self._queue.get()
-                if pcm is None:
-                    blocks = self.encoder.flush()
-                else:
-                    blocks = self.encoder.feed(pcm)
+                blocks = self.encoder.flush() if pcm is None else self.encoder.feed(pcm)
+                if not started:
+                    # hold back a few blocks so small network hiccups don't cause gaps
+                    prebuffer.extend(blocks)
+                    if len(prebuffer) < PREBUFFER_BLOCKS and pcm is not None:
+                        continue
+                    blocks, prebuffer, started = prebuffer, [], True
                 for block in blocks:
                     if self._mess_id is None:
                         bc._mess_id = (bc._mess_id + 1) % 16777216
                         self._mess_id = bc._mess_id
-                    await bc.send(
-                        cmd_id=CMD_TALK, extension=ext, payload=media_packet(block),
-                        ch_id=self.ch + 1, mess_id=self._mess_id, retry=1,
-                    )
+                    packet = media_packet(block)
+                    if raw_ok:
+                        try:
+                            raw_ok = self._raw_write(packet, ext)
+                        except Exception as exc:  # noqa: BLE001
+                            _LOG.debug("Raw talk write failed, falling back: %s", exc)
+                            raw_ok = False
+                        if raw_ok:
+                            self.sent += 1
+                    if not raw_ok:
+                        await bc.send(
+                            cmd_id=CMD_TALK, extension=ext, payload=packet,
+                            ch_id=self.ch + 1, mess_id=self._mess_id, retry=1,
+                        )
+                        self.sent += 1
                     now = time.monotonic()
                     play_until = max(play_until, now) + self.encoder.samples_per_block / self.fmt.sample_rate
                 if pcm is None:
