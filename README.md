@@ -15,7 +15,7 @@ It is not affiliated with Reolink.
 - **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
   channels (online and offline), and a red dot shows live motion or AI detection.
 - **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
-  for single view. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
+  for single view. Scroll the mouse wheel on any video (live or playback) to zoom in, drag to move around, middle-click to reset. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
   Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.
   They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
   tile switches that tile to Qt's player so you can hear it.

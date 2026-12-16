@@ -57,12 +57,15 @@ class LiveTile(VideoSurface):
         self._snap_timer = QTimer(self, interval=SNAPSHOT_MS)
         self._snap_timer.timeout.connect(self._snapshot_tick)
         self.clear(EMPTY_TEXT)
+        self.zoom_changed.connect(lambda _z: self._update_target())
 
     # ---- lifecycle -----------------------------------------------------------
     def assign(self, slot: Slot_, stream: str) -> None:
         if slot == self.slot and stream == self.stream and self.mode != "idle":
             return
         self.stop()
+        if slot != self.slot:
+            self.reset_zoom()
         self.slot, self.stream = slot, stream
         if slot is None:
             self.set_overlay(title="", badges=[])
@@ -119,7 +122,7 @@ class LiveTile(VideoSurface):
             self._start_snapshots()
             return
         if self.av is not None and not self.want_audio:
-            self.av.set_target(int(self.width() * self.devicePixelRatioF()), int(self.height() * self.devicePixelRatioF()))
+            self._update_target()
             self.av.play(url)
         else:
             self.pipe.play(url)
@@ -137,8 +140,13 @@ class LiveTile(VideoSurface):
 
     def resizeEvent(self, e) -> None:  # noqa: N802
         super().resizeEvent(e)
+        self._update_target()
+
+    def _update_target(self) -> None:
+        # decode at a higher resolution when zoomed in, so the zoomed picture stays sharp
         if self.av:
-            self.av.set_target(int(self.width() * self.devicePixelRatioF()), int(self.height() * self.devicePixelRatioF()))
+            k = self.devicePixelRatioF() * self.zoom
+            self.av.set_target(int(self.width() * k), int(self.height() * k))
 
     def _watchdog_stop(self) -> None:
         self._watchdog.stop()
@@ -428,6 +436,8 @@ class LiveView(QWidget):
             menu.addAction(icons.icon("sliders"), "Controls", lambda: self.btn_panel.setChecked(True))
             menu.addAction(icons.icon("camera"), "Save snapshot", self.save_snapshot)
             menu.addAction(icons.icon("refresh"), "Reconnect stream", tile.start)
+            if tile.zoom > 1:
+                menu.addAction(icons.icon("zoom-out"), "Reset zoom (middle-click)", tile.reset_zoom)
             dev = self.manager.get(tile.slot[0])
             info = dev.channel(tile.slot[1]) if dev else None
             if info and info.get("lens"):
