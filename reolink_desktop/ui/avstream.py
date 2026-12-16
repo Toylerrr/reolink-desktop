@@ -7,6 +7,7 @@ in the decoder thread and handed to the GUI as QImages.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from typing import Optional
 
@@ -30,6 +31,40 @@ RTSP_OPTIONS = {
     "timeout": "10000000",  # socket timeout, microseconds
     "max_delay": "500000",
 }
+
+
+# ---- hardware decoding ---------------------------------------------------------------------------------
+# Tried in this order; anything the installed FFmpeg doesn't offer is skipped, and a type that fails
+# once is not tried again this session (the stream falls back to the next one, then to the CPU).
+HW_PREFERENCE = {
+    "win32": ["d3d11va", "dxva2", "cuda", "qsv"],
+    "linux": ["vaapi", "cuda", "qsv", "vdpau"],
+    "darwin": ["videotoolbox"],
+}
+HW = {"enabled": True, "failed": set(), "active": None}  # active: last type that decoded a frame, or "cpu"
+
+
+def hw_candidates() -> list[str]:
+    if not AV_AVAILABLE or not HW["enabled"]:
+        return []
+    try:
+        from av.codec.hwaccel import hwdevices_available
+
+        available = set(hwdevices_available())
+    except Exception:  # noqa: BLE001  (old PyAV without hwaccel support)
+        return []
+    order = HW_PREFERENCE.get(sys.platform, HW_PREFERENCE["linux"])
+    return [t for t in order if t in available and t not in HW["failed"]]
+
+
+def hw_status() -> str:
+    if not AV_AVAILABLE:
+        return "unavailable"
+    if not HW["enabled"]:
+        return "off (CPU)"
+    if HW["active"]:
+        return "CPU (no supported GPU decoder found)" if HW["active"] == "cpu" else HW["active"].upper()
+    return "auto: " + (", ".join(hw_candidates()) or "no GPU decoders available, using CPU")
 
 
 class AvStream(QObject):
@@ -83,11 +118,13 @@ class AvStream(QObject):
         while not stop.is_set():
             container = None
             out = None
+            hw_type = None
+            first = True
             try:
-                container = av.open(url, options=RTSP_OPTIONS, timeout=(15, 10))
+                container, hw_type = self._open(url)
                 vs = container.streams.video[0]
-                vs.codec_context.thread_type = "AUTO"
-                first = True
+                if hw_type is None:
+                    vs.codec_context.thread_type = "AUTO"
                 for packet in container.demux(vs):
                     if stop.is_set():
                         break
@@ -105,6 +142,7 @@ class AvStream(QObject):
                         if first:
                             first = False
                             backoff = 1.0
+                            HW["active"] = hw_type or "cpu"
                             self.first_frame.emit()
                 if not stop.is_set():
                     self.status.emit("Stream ended, reconnecting…")
@@ -112,6 +150,11 @@ class AvStream(QObject):
                 if stop.is_set():
                     break
                 _LOG.info("RTSP stream error: %s", exc)
+                if hw_type and first:
+                    # the GPU decoder never produced a picture: stop using it, retry straight away
+                    _LOG.warning("Hardware decoding with %s failed (%s), falling back", hw_type, exc)
+                    HW["failed"].add(hw_type)
+                    backoff = 0.2
                 self.status.emit("Reconnecting…")
             finally:
                 out = self._close_recording(out)
@@ -123,6 +166,29 @@ class AvStream(QObject):
             if stop.wait(backoff):
                 break
             backoff = min(backoff * 2, 10.0)
+
+    def _open(self, url: str):
+        """Open the stream with the first GPU decoder that works, else on the CPU."""
+        for hw_type in hw_candidates():
+            try:
+                from av.codec.hwaccel import HWAccel
+
+                container = av.open(
+                    url, options=RTSP_OPTIONS, timeout=(15, 10),
+                    hwaccel=HWAccel(device_type=hw_type, allow_software_fallback=True),
+                )
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc).lower()
+                if any(k in msg for k in ("connection", "timed out", "refused", "401", "404", "unauthorized", "i/o")):
+                    raise  # a network problem, not a GPU problem
+                _LOG.warning("Hardware decoder %s unavailable (%s)", hw_type, exc)
+                HW["failed"].add(hw_type)
+                continue
+            if not getattr(container.streams.video[0].codec_context, "is_hwaccel", True):
+                container.streams.video[0].codec_context.thread_type = "AUTO"
+                return container, None
+            return container, hw_type
+        return av.open(url, options=RTSP_OPTIONS, timeout=(15, 10)), None
 
     # ---- recording (runs on the decoder thread) ---------------------------------
     def _record(self, packet, vs, out):

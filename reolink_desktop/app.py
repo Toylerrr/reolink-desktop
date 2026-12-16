@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from reolink_desktop import __version__
 from reolink_desktop.bridge import AsyncBridge
-from reolink_desktop.config import DeviceConfig
+from reolink_desktop.config import DeviceConfig, prefs
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.media import hide_subprocess_windows
 from reolink_desktop.ui import icons, theme
@@ -110,7 +110,7 @@ class MainWindow(QMainWindow):
         self.tabs.idClicked.connect(self.switch_tab)
         lay.addStretch(1)
         right = QWidget()
-        right.setFixedWidth(250)
+        right.setFixedWidth(290)
         rl = QHBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.addStretch(1)
@@ -120,6 +120,13 @@ class MainWindow(QMainWindow):
         self.bell_menu = QMenu(bell)
         bell.setMenu(self.bell_menu)
         rl.addWidget(bell)
+        gear = tool_button("gear", "App settings", size=22)
+        gear.setPopupMode(gear.ToolButtonPopupMode.InstantPopup)
+        gear.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+        self.settings_menu = QMenu(gear)
+        self.settings_menu.aboutToShow.connect(self._fill_settings_menu)
+        gear.setMenu(self.settings_menu)
+        rl.addWidget(gear)
         for name, tip, slot in (
             ("plus", "Add device", self.add_device),
             ("image", "Open snapshots folder", self._open_snapshots),
@@ -130,6 +137,27 @@ class MainWindow(QMainWindow):
             rl.addWidget(b)
         lay.addWidget(right)
         return bar
+
+    def _fill_settings_menu(self) -> None:
+        from reolink_desktop.ui import avstream
+
+        m = self.settings_menu
+        m.clear()
+        act = m.addAction("Hardware video decoding (Live View)")
+        act.setCheckable(True)
+        act.setChecked(avstream.HW["enabled"])
+        act.setToolTip("Decode live video on the graphics card. Turn off if video looks broken.")
+        act.toggled.connect(self._set_hw_decode)
+        info = m.addAction(f"Live decoder: {avstream.hw_status()}")
+        info.setEnabled(False)
+
+    def _set_hw_decode(self, on: bool) -> None:
+        from reolink_desktop.ui import avstream
+
+        prefs().set("hw_decode", on)
+        avstream.HW.update(enabled=on, active=None)
+        avstream.HW["failed"].clear()
+        self.live.restart_streams()
 
     def switch_tab(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
@@ -253,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("ReolinkDesktop")
+    from reolink_desktop.ui import avstream
+
+    avstream.HW["enabled"] = bool(prefs().get("hw_decode", True))
     theme.apply(app)
 
     hide_subprocess_windows()

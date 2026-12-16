@@ -77,6 +77,10 @@ cd reolink-desktop
 On Debian/Ubuntu you may need `sudo apt install python3-venv libxcb-cursor0 libegl1` for Qt.
 For audio and some hardware video decoding, PulseAudio/PipeWire and VA-API are used when present.
 
+Live View decodes on the graphics card when it can (D3D11VA/DXVA2 on Windows, VA-API on Linux, CUDA or Quick Sync
+where available) and falls back to the CPU automatically. Turn it off under the gear button (App settings) if live
+video looks broken.
+
 ## Build a standalone app (no Python needed to run it)
 
 PyInstaller does not cross-compile, so build on each OS:
