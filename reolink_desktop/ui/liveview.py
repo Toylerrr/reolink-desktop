@@ -11,7 +11,7 @@ from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QImage
 from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMenu, QVBoxLayout, QWidget
 
-from reolink_desktop.camera import LENS_OFFSET
+from reolink_desktop.camera import LENS_OFFSET, split_channel
 from reolink_desktop.config import prefs
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import icons
@@ -341,7 +341,11 @@ class LiveView(QWidget):
         self.btn_record = tool_button("record", "Record selected camera to MP4", checkable=True)
         self.btn_record.setIcon(icons.icon("record", "#c9ccd1", "#ff4d4f"))
         self.btn_record.toggled.connect(self._record_toggled)
-        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_panel, self.btn_full):
+        self.btn_talk = tool_button("mic", "Talk through the selected camera's speaker (experimental)", checkable=True)
+        self.btn_talk.setIcon(icons.icon("mic", "#c9ccd1", "#ff4d4f"))
+        self.btn_talk.toggled.connect(self._talk_toggled)
+        self._talk = None  # (session, stop_mic, label)
+        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_talk, self.btn_panel, self.btn_full):
             lay.addWidget(w)
         return bar
 
@@ -419,7 +423,81 @@ class LiveView(QWidget):
         for tile in self.tiles[: self.layout_n]:
             tile.start()
 
+    # ---- two-way talk (experimental) ------------------------------------------------
+    def _talk_toggled(self, on: bool) -> None:
+        if not on:
+            self.stop_talk()
+            return
+        slot = self.selected_tile().slot
+        dev = self.manager.get(slot[0]) if slot else None
+        if dev is None or dev.service is None or dev.status != "connected":
+            self.manager.message.emit("Select a connected camera to talk", True)
+            self._set_talk_button(False)
+            return
+        from reolink_desktop.talk import TalkError, TalkSession, make_microphone
+
+        ch, _lens = split_channel(slot[1])
+        info = dev.channel(slot[1])
+        label = info["name"].replace(" (Wide)", "").replace(" (Tracking)", "") if info else f"channel {ch + 1}"
+        try:
+            host = dev.service.host
+        except Exception:  # noqa: BLE001
+            host = None
+        if host is None or getattr(host, "baichuan", None) is None:
+            self.manager.message.emit("Talk isn't available for this device", True)
+            self._set_talk_button(False)
+            return
+        session = TalkSession(host, ch, self.manager.bridge.loop)
+        self.btn_talk.setEnabled(False)
+        self.btn_talk.setToolTip("Starting talk…")
+
+        def started(fmt) -> None:
+            self.btn_talk.setEnabled(True)
+            if not self.btn_talk.isChecked():
+                self.manager.bridge.submit(session.stop())
+                return
+            try:
+                _src, _io, stop_mic = make_microphone(session.push_pcm, fmt.sample_rate)
+            except TalkError as exc:
+                self.manager.bridge.submit(session.stop())
+                self.manager.message.emit(str(exc), True)
+                self._set_talk_button(False)
+                return
+            self._talk = (session, stop_mic, label)
+            self.btn_talk.setToolTip(f"Talking to {label}. Click to stop.")
+            self.manager.message.emit(f"Talking to {label}. Click the microphone again to stop.", False)
+
+        def failed(exc) -> None:
+            self.btn_talk.setEnabled(True)
+            self.manager.message.emit(f"Talk: {exc}", True)
+            self._set_talk_button(False)
+
+        self.manager.bridge.submit(session.start(), started, failed)
+
+    def _set_talk_button(self, on: bool) -> None:
+        self.btn_talk.blockSignals(True)
+        self.btn_talk.setChecked(on)
+        self.btn_talk.blockSignals(False)
+        self.btn_talk.setToolTip("Talk through the selected camera's speaker (experimental)")
+
+    def stop_talk(self) -> None:
+        self._set_talk_button(False)
+        if self._talk is None:
+            return
+        session, stop_mic, label = self._talk
+        self._talk = None
+        stop_mic()
+
+        def done(err) -> None:
+            if err:
+                self.manager.message.emit(f"Talk to {label} ended with an error: {err}", True)
+            else:
+                self.manager.message.emit(f"Stopped talking to {label}", False)
+
+        self.manager.bridge.submit(session.stop(), done)
+
     def stop_all(self) -> None:
+        self.stop_talk()
         for tile in self.tiles:
             tile.stop()
 
@@ -433,6 +511,8 @@ class LiveView(QWidget):
         return self.tiles[self.selected_index]
 
     def select_tile(self, i: int) -> None:
+        if self._talk is not None and self.tiles[i].slot != self.tiles[self.selected_index].slot:
+            self.stop_talk()
         self.selected_index = i
         for j, tile in enumerate(self.tiles):
             tile.set_selected(j == i and self.layout_n > 1)
