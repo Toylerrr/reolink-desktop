@@ -35,9 +35,12 @@ It is not affiliated with Reolink.
   camera (it appears once the picture is ready; click it to open the camera) or a normal system notification. Alerts are
   skipped while the app is the window in front, unless you turn that on.
   Events are pushed by the NVR/camera when supported, otherwise polled every 3 seconds.
-- **Camera settings** (gear next to a camera): name, infrared, status LED, recording, post-motion recording time,
+- **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
   motion-zone painter on top of a live snapshot.
+- **Two-way talk (experimental)** (microphone button in Live View): talk through the selected camera's speaker
+  using your default microphone. reolink_aio has no talk support, so this speaks Reolink's port 9000 protocol
+  directly, following the open-source Neolink project. It may break with firmware updates.
 - **Synced playback** (layers button on Playback): other cameras appear under the main video showing the same moment,
   updated every few seconds. Click cameras on the left to add them, click a small view to make it the main one.
 - Snapshots (camera button) go to `Pictures/ReolinkDesktop`. Full screen with F11, Esc to leave.
@@ -84,7 +87,6 @@ PyInstaller does not cross-compile, so build on each OS:
 
 ## Not supported yet
 
-- **Two-way talk:** reolink_aio, the library this app is built on, has no talk/intercom support yet.
 - **Recording schedules:** editing the weekly schedule grid is not available in reolink_aio.
 
 ## Camera setup tips
