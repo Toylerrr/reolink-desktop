@@ -465,7 +465,9 @@ class LiveView(QWidget):
                 return
             self._talk = (session, stop_mic, label)
             self.btn_talk.setToolTip(f"Talking to {label}. Click to stop.")
-            self.manager.message.emit(f"Talking to {label}. Click the microphone again to stop.", False)
+            self.manager.message.emit(
+                f"Talking to {label} ({fmt.sample_rate // 1000} kHz, {fmt.length_per_encoder} per block). "
+                "Click the microphone again to stop.", False)
 
         def failed(exc) -> None:
             self.btn_talk.setEnabled(True)
