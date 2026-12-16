@@ -4,6 +4,12 @@ An unofficial desktop client for Reolink cameras, NVRs and Home Hubs. It runs on
 [reolink_aio](https://github.com/starkillerOG/reolink_aio), the library Home Assistant uses, with a Qt (PySide6) interface.
 It is not affiliated with Reolink.
 
+![Live View](docs/live-view.png)
+
+![Playback with the full-day timeline](docs/playback.png)
+
+<sub>Screenshots use the built-in demo device (`--demo`).</sub>
+
 ## Features
 
 - **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
