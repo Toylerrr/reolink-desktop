@@ -31,7 +31,9 @@ It is not affiliated with Reolink.
 - **Record from Live View:** the record button saves the selected camera's stream to `Videos/ReolinkDesktop` as MP4
   (video only, no re-encoding).
 - **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, per camera,
-  with a repeat limit. A small always-on-top live pop-up of the camera appears in the corner; click it to open the camera.
+  with a repeat limit, and each camera can be turned on or off. Choose either a small always-on-top live pop-up of the
+  camera (it appears once the picture is ready; click it to open the camera) or a normal system notification. Alerts are
+  skipped while the app is the window in front, unless you turn that on.
   Events are pushed by the NVR/camera when supported, otherwise polled every 3 seconds.
 - **Camera settings** (gear next to a camera): name, infrared, status LED, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a

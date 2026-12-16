@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QIcon
+from PySide6.QtGui import QAction, QGuiApplication, QIcon, QImage
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from reolink_desktop.config import prefs
@@ -22,7 +22,9 @@ ALERT_TYPES = [
     ("motion", "Motion (any)"),
 ]
 DEFAULTS = {"enabled": True, "types": ["people", "vehicle", "dog_cat", "visitor", "package"], "cooldown": 60, "muted": [],
-            "pip": True, "pip_seconds": 30}
+            "style": "pip", "pip_seconds": 30, "when_focused": False}
+REVEAL_MAX_WAIT_MS = 4000
+STYLES = [("pip", "Live video pop-up"), ("notification", "Windows notification")]
 
 
 class AlertPip(QWidget):
@@ -58,19 +60,64 @@ class AlertPip(QWidget):
         lay.addWidget(self.tile, 1)
         self._timer = QTimer(self, singleShot=True)
         self._timer.timeout.connect(self.dismiss)
+        # The pop-up stays hidden while the stream connects, and appears as soon as there is a
+        # picture: a snapshot (usually well under a second) or the first live frame.
+        self._pending = False
+        self._seconds = 30
+        self._gen = 0
+        self._reveal_timer = QTimer(self, singleShot=True, interval=REVEAL_MAX_WAIT_MS)
+        self._reveal_timer.timeout.connect(self._reveal)
+        self.tile.pipe.first_frame.connect(self._reveal)
+        if self.tile.av:
+            self.tile.av.first_frame.connect(self._reveal)
+        self.manager = manager
 
     def show_alert(self, slot: tuple[str, int], title: str, seconds: int) -> None:
         self.title.setText(title)
         self.time.setText(time.strftime("%H:%M:%S"))
-        self.tile.assign(slot, "sub")
+        self._seconds = seconds
+        self._gen += 1
+        self.layout().activate()  # size the tile before it starts decoding, even while hidden
+        if slot != self.tile.slot:
+            self.tile.assign(slot, "sub")
+            self._fetch_snapshot(slot, self._gen)
         self.tile.refresh_overlay()
+        if self.isVisible():
+            self._timer.start(seconds * 1000)
+            return
+        self._pending = True
+        self._reveal_timer.start()
+
+    def _fetch_snapshot(self, slot: tuple[str, int], gen: int) -> None:
+        dev = self.manager.get(slot[0])
+        if not (dev and dev.service and dev.status == "connected"):
+            return
+
+        def done(data) -> None:
+            if gen != self._gen or self.tile.slot != slot or not data:
+                return
+            img = QImage.fromData(data)
+            if not img.isNull() and self.tile.current_image() is None:
+                self.tile.set_frame(img)
+                self._reveal()
+
+        self.manager.bridge.submit(dev.service.snapshot(slot[1], "sub"), done, lambda _e: None)
+
+    def _reveal(self) -> None:
+        if not self._pending:
+            return
+        self._pending = False
+        self._reveal_timer.stop()
         screen = QGuiApplication.primaryScreen().availableGeometry()
         self.move(screen.right() - self.width() - 16, screen.bottom() - self.height() - 16)
         self.show()
         self.raise_()
-        self._timer.start(seconds * 1000)
+        self._timer.start(self._seconds * 1000)
 
     def dismiss(self) -> None:
+        self._pending = False
+        self._gen += 1
+        self._reveal_timer.stop()
         self._timer.stop()
         self.tile.assign(None, "sub")
         self.hide()
@@ -109,7 +156,14 @@ class Alerts(QObject):
 
     # ---- settings -----------------------------------------------------------
     def settings(self) -> dict:
-        return {**DEFAULTS, **prefs().get("alerts", {})}
+        s = {**DEFAULTS, **prefs().get("alerts", {})}
+        if s.get("style") not in dict(STYLES):
+            s["style"] = "pip"
+        return s
+
+    def app_in_front(self) -> bool:
+        w = self.window
+        return w.isVisible() and not w.isMinimized() and w.isActiveWindow()
 
     def update_settings(self, **changes) -> None:
         s = self.settings()
@@ -135,16 +189,22 @@ class Alerts(QObject):
             a.setEnabled(s["enabled"])
             a.toggled.connect(lambda on, k=key: self._toggle_type(k, on))
         menu.addSeparator()
-        pip = menu.addAction("Pop up live video of the camera")
-        pip.setCheckable(True)
-        pip.setChecked(s["pip"])
-        pip.toggled.connect(lambda on: self.update_settings(pip=on))
+        menu.addSection("Show alerts as")
+        for key, label in STYLES:
+            a = menu.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(s["style"] == key)
+            a.triggered.connect(lambda _=False, v=key: self.update_settings(style=v))
         pip_time = menu.addMenu("Keep the pop-up open for…")
         for secs in (10, 30, 60, 120):
             a = pip_time.addAction(f"{secs} s")
             a.setCheckable(True)
             a.setChecked(s["pip_seconds"] == secs)
             a.triggered.connect(lambda _=False, v=secs: self.update_settings(pip_seconds=v))
+        front = menu.addAction("Also alert while the app is in front")
+        front.setCheckable(True)
+        front.setChecked(s["when_focused"])
+        front.toggled.connect(lambda on: self.update_settings(when_focused=on))
         menu.addSeparator()
         cool = menu.addMenu("Repeat alerts for a camera at most every…")
         for secs in (0, 30, 60, 300, 900):
@@ -152,7 +212,7 @@ class Alerts(QObject):
             a.setCheckable(True)
             a.setChecked(s["cooldown"] == secs)
             a.triggered.connect(lambda _=False, v=secs: self.update_settings(cooldown=v))
-        mute = menu.addMenu("Cameras")
+        mute = menu.addMenu("Alert for these cameras")
         for dev_id, dev in self.manager.devices.items():
             for info in dev.channels:
                 key = f"{dev_id}:{info['channel']}"
@@ -196,6 +256,8 @@ class Alerts(QObject):
                     fired.append(kind)
             if not fired or not s["enabled"] or f"{dev_id}:{info['channel']}" in s["muted"]:
                 continue
+            if not s["when_focused"] and self.app_in_front():
+                continue
             wanted = [k for k in fired if k in s["types"] and k != "motion"]
             if not wanted and "motion" in fired and "motion" in s["types"]:
                 wanted = ["motion"]
@@ -210,9 +272,14 @@ class Alerts(QObject):
             what = ", ".join(labels.get(k, k).replace(" (any)", "") for k in wanted)
             name = info["name"].replace(" (Wide)", "")
             title = f"{what} – {name}"
-            if s["pip"]:
-                self.pip.show_alert((dev_id, info["channel"]), title, s["pip_seconds"])
-            self._notify(title, f"{dev.title} · {time.strftime('%H:%M:%S')}", (dev_id, info["channel"]))
+            self._alert((dev_id, info["channel"]), title, f"{dev.title} · {time.strftime('%H:%M:%S')}")
+
+    def _alert(self, target, title: str, text: str) -> None:
+        s = self.settings()
+        if s["style"] == "pip" and target:
+            self.pip.show_alert(target, title, s["pip_seconds"])
+        else:
+            self._notify(title, text, target)
 
     def _notify(self, title: str, text: str, target) -> None:
         self._last_click = target
@@ -240,8 +307,6 @@ class Alerts(QObject):
         for dev_id, dev in self.manager.devices.items():
             if dev.status == "connected" and dev.channels:
                 ch = dev.channels[0]
-                if self.settings()["pip"]:
-                    self.pip.show_alert((dev_id, ch["channel"]), f"Test alert – {ch['name']}", self.settings()["pip_seconds"])
-                self._notify("Test alert", f"{dev.title} · {ch['name']}", (dev_id, ch["channel"]))
+                self._alert((dev_id, ch["channel"]), f"Test alert – {ch['name']}", f"{dev.title} · {ch['name']}")
                 return
         self._notify("Test alert", "Alerts are working.", None)
