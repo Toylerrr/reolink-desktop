@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QIcon, QImage
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSystemTrayIcon, QVBoxLayout, QWidget
 
@@ -24,11 +24,17 @@ ALERT_TYPES = [
 DEFAULTS = {"enabled": True, "types": ["people", "vehicle", "dog_cat", "visitor", "package"], "cooldown": 60, "muted": [],
             "style": "pip", "pip_seconds": 30, "when_focused": False}
 REVEAL_MAX_WAIT_MS = 4000
+PIP_DEFAULT_SIZE = (420, 270)
+PIP_MIN_SIZE = (260, 170)
+PIP_GRIP = 6  # width of the draggable border around the pop-up, in pixels
 STYLES = [("pip", "Live video pop-up"), ("notification", "Windows notification")]
 
 
 class AlertPip(QWidget):
-    """Small always-on-top live view of the camera that raised an alert (bottom-right of the screen)."""
+    """Small always-on-top live view of the camera that raised an alert (bottom-right of the screen).
+
+    Drag any edge or corner to resize it; the size is remembered for the next alert.
+    """
 
     open_requested = Signal(str, int)
 
@@ -38,9 +44,14 @@ class AlertPip(QWidget):
         self.setObjectName("pip")
         self.setStyleSheet(f"#pip {{ background:{theme.BG}; border:1px solid {theme.ACCENT}; border-radius:8px; }}")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.resize(420, 270)
+        self.setMinimumSize(*PIP_MIN_SIZE)
+        self.resize(self._saved_size())
+        self.setMouseTracking(True)  # so the cursor changes over the resize border
+        self._drag: tuple | None = None  # (edges, global press point, start geometry) for manual resizing
+        self._save_timer = QTimer(self, singleShot=True, interval=400)
+        self._save_timer.timeout.connect(self._save_size)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 6)
+        lay.setContentsMargins(PIP_GRIP, PIP_GRIP, PIP_GRIP, PIP_GRIP)
         lay.setSpacing(4)
         head = QHBoxLayout()
         self.title = QLabel()
@@ -58,6 +69,9 @@ class AlertPip(QWidget):
         self.tile.setToolTip("Click to open this camera in the app")
         self.tile.clicked.connect(lambda: self.tile.slot and self.open_requested.emit(*self.tile.slot))
         lay.addWidget(self.tile, 1)
+        # Children would otherwise inherit the resize cursor set on the pop-up's border.
+        for w in (self.title, self.time, self.tile):
+            w.setCursor(Qt.CursorShape.ArrowCursor)
         self._timer = QTimer(self, singleShot=True)
         self._timer.timeout.connect(self.dismiss)
         # The pop-up stays hidden while the stream connects, and appears as soon as there is a
@@ -109,6 +123,7 @@ class AlertPip(QWidget):
         self._pending = False
         self._reveal_timer.stop()
         screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.resize(self._saved_size().boundedTo(QSize(screen.width() - 32, screen.height() - 32)))
         self.move(screen.right() - self.width() - 16, screen.bottom() - self.height() - 16)
         self.show()
         self.raise_()
@@ -122,6 +137,78 @@ class AlertPip(QWidget):
         self.tile.assign(None, "sub")
         self.hide()
 
+    # ---- resizing -----------------------------------------------------------
+    @staticmethod
+    def _saved_size() -> QSize:
+        w, h = prefs().get("alerts", {}).get("pip_size") or PIP_DEFAULT_SIZE
+        return QSize(max(int(w), PIP_MIN_SIZE[0]), max(int(h), PIP_MIN_SIZE[1]))
+
+    def _save_size(self) -> None:
+        alerts = dict(prefs().get("alerts", {}))
+        alerts["pip_size"] = [self.width(), self.height()]
+        prefs().set("alerts", alerts)
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        if self.isVisible():  # only resizes by the user; the pop-up is hidden while it is sized for an alert
+            self._save_timer.start()
+            self._timer.start(self._seconds * 1000)  # don't close the pop-up while the user is resizing it
+
+    def _edges_at(self, pos) -> Qt.Edge:
+        edges = Qt.Edge(0)
+        if pos.x() < PIP_GRIP:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - PIP_GRIP:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() < PIP_GRIP:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - PIP_GRIP:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    @staticmethod
+    def _cursor_for(edges: Qt.Edge) -> Qt.CursorShape:
+        horiz = edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge)
+        vert = edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge)
+        if horiz and vert:
+            main_diag = edges in (Qt.Edge.LeftEdge | Qt.Edge.TopEdge, Qt.Edge.RightEdge | Qt.Edge.BottomEdge)
+            return Qt.CursorShape.SizeFDiagCursor if main_diag else Qt.CursorShape.SizeBDiagCursor
+        if horiz:
+            return Qt.CursorShape.SizeHorCursor
+        if vert:
+            return Qt.CursorShape.SizeVerCursor
+        return Qt.CursorShape.ArrowCursor
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        edges = self._edges_at(e.position().toPoint())
+        if e.button() != Qt.MouseButton.LeftButton or edges == Qt.Edge(0):
+            return super().mousePressEvent(e)
+        handle = self.windowHandle()
+        if handle is None or not handle.startSystemResize(edges):
+            self._drag = (edges, e.globalPosition().toPoint(), QRect(self.geometry()))
+        e.accept()
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        if self._drag is None:
+            self.setCursor(self._cursor_for(self._edges_at(e.position().toPoint())))
+            return super().mouseMoveEvent(e)
+        edges, start, geo = self._drag
+        d = e.globalPosition().toPoint() - start
+        g = QRect(geo)
+        min_w, min_h = self.minimumWidth(), self.minimumHeight()
+        if edges & Qt.Edge.LeftEdge:
+            g.setLeft(min(geo.left() + d.x(), geo.right() - min_w + 1))
+        if edges & Qt.Edge.RightEdge:
+            g.setRight(max(geo.right() + d.x(), geo.left() + min_w - 1))
+        if edges & Qt.Edge.TopEdge:
+            g.setTop(min(geo.top() + d.y(), geo.bottom() - min_h + 1))
+        if edges & Qt.Edge.BottomEdge:
+            g.setBottom(max(geo.bottom() + d.y(), geo.top() + min_h - 1))
+        self.setGeometry(g)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        self._drag = None
+        super().mouseReleaseEvent(e)
 
 
 class Alerts(QObject):
