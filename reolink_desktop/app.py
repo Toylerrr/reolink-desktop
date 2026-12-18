@@ -5,7 +5,7 @@ import argparse
 import logging
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +43,8 @@ class MainWindow(QMainWindow):
     def __init__(self, manager: DeviceManager) -> None:
         super().__init__()
         self.manager = manager
+        self._quitting = False
+        self._paused_live = False
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(icons.pixmap("camera", theme.ACCENT, 64, 1)))
         self.resize(1440, 860)
@@ -150,6 +153,19 @@ class MainWindow(QMainWindow):
         act.toggled.connect(self._set_hw_decode)
         info = m.addAction(f"Live decoder: {avstream.hw_status()}")
         info.setEnabled(False)
+        m.addSeparator()
+        tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
+        for key, label, tip in (
+            ("minimize_to_tray", "Minimize to system tray", "Minimizing hides the window; the app keeps running in the tray."),
+            ("close_to_tray", "Close to system tray", "The close button hides the window; quit from the tray icon menu."),
+        ):
+            a = m.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(self._tray_pref(key))
+            a.setEnabled(tray_ok)
+            a.setToolTip(tip if tray_ok else "No system tray available on this desktop")
+            a.toggled.connect(lambda on, k=key: prefs().set(k, on))
+        m.addAction("Quit Reolink Desktop", self.quit_app)
 
     def _set_hw_decode(self, on: bool) -> None:
         from reolink_desktop.ui import avstream
@@ -259,13 +275,69 @@ class MainWindow(QMainWindow):
             "Not affiliated with Reolink.",
         )
 
+    # ---- system tray -------------------------------------------------------------------
+    def _tray_pref(self, key: str) -> bool:
+        return bool(prefs().get(key, True))
+
+    def _tray_usable(self) -> bool:
+        return QSystemTrayIcon.isSystemTrayAvailable() and self.alerts.tray.isVisible()
+
+    def hide_to_tray(self, explain: bool = False) -> None:
+        """Hide the window but keep devices connected so alerts keep working."""
+        if self.isFullScreen():
+            self._exit_fullscreen()
+        self.hide()
+        # Live video is not needed while hidden; keep it running only if a clip is being recorded.
+        if self.stack.currentIndex() == 0 and not any(t.rec_path for t in self.live.tiles):
+            self.live.stop_all()
+            self._paused_live = True
+        if explain and not prefs().get("tray_hint_shown", False):
+            prefs().set("tray_hint_shown", True)
+            self.alerts.tray.showMessage(
+                APP_NAME,
+                "Still running in the system tray, and alerts stay on. Right-click the tray icon and choose Quit to exit.",
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+
+    def restore_from_tray(self) -> None:
+        state = self.windowState() & ~Qt.WindowState.WindowMinimized
+        self.setWindowState(state | Qt.WindowState.WindowActive)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if self._paused_live:
+            self._paused_live = False
+            if self.stack.currentIndex() == 0:
+                self.live.resume()
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        self.close()
+
+    def changeEvent(self, e) -> None:  # noqa: N802
+        super().changeEvent(e)
+        if (
+            e.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and self.isVisible()
+            and self._tray_pref("minimize_to_tray")
+            and self._tray_usable()
+        ):
+            QTimer.singleShot(0, self.hide_to_tray)
+
     def closeEvent(self, e) -> None:  # noqa: N802
+        if not self._quitting and self._tray_pref("close_to_tray") and self._tray_usable():
+            e.ignore()
+            self.hide_to_tray(explain=True)
+            return
         self.alerts.tray.hide()
         self.alerts.pip.dismiss()
         self.live.stop_all()
         self.playback.stop()
         self.manager.shutdown()
         super().closeEvent(e)
+        QApplication.quit()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -281,6 +353,9 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("ReolinkDesktop")
+    # The window can hide to the tray, and the alert pop-up is its own window,
+    # so quit only when the main window really closes (see MainWindow.closeEvent).
+    app.setQuitOnLastWindowClosed(False)
     from reolink_desktop.ui import avstream
 
     avstream.HW["enabled"] = bool(prefs().get("hw_decode", True))
