@@ -90,12 +90,14 @@ class AvStream(QObject):
     def recording(self) -> bool:
         return self._rec_path is not None
 
-    def play(self, url: str) -> None:
+    def play(self, url: str | list[str]) -> None:
+        """Play a stream. Given several URLs, try them in order and stay on the first that works."""
         self.stop()
         stop = threading.Event()
         self._stop = stop
         self._pending = False
-        threading.Thread(target=self._run, args=(url, stop), name="rtsp-decoder", daemon=True).start()
+        urls = [url] if isinstance(url, str) else [u for u in url if u]
+        threading.Thread(target=self._run, args=(urls, stop), name="rtsp-decoder", daemon=True).start()
 
     def stop(self) -> None:
         if self._stop is not None:
@@ -113,9 +115,13 @@ class AvStream(QObject):
         scale = min(1.0, tw / w, th / h)
         return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
-    def _run(self, url: str, stop: threading.Event) -> None:
+    def _run(self, urls: list[str], stop: threading.Event) -> None:
         backoff = 1.0
-        while not stop.is_set():
+        index = 0  # which URL is in use; moves on while none has produced a picture yet
+        working = False
+        seen_errors: set[str] = set()
+        while not stop.is_set() and urls:
+            url = urls[index]
             container = None
             out = None
             hw_type = None
@@ -141,6 +147,7 @@ class AvStream(QObject):
                         self.frame.emit(img)
                         if first:
                             first = False
+                            working = True
                             backoff = 1.0
                             HW["active"] = hw_type or "cpu"
                             self.first_frame.emit()
@@ -149,12 +156,21 @@ class AvStream(QObject):
             except Exception as exc:  # noqa: BLE001
                 if stop.is_set():
                     break
-                _LOG.info("RTSP stream error: %s", exc)
+                # log each distinct error once per stream; the retries that follow go to the debug log
+                text = f"{exc}"
+                (_LOG.debug if text in seen_errors else _LOG.info)("Stream error: %s", text)
+                seen_errors.add(text)
                 if hw_type and first:
                     # the GPU decoder never produced a picture: stop using it, retry straight away
                     _LOG.warning("Hardware decoding with %s failed (%s), falling back", hw_type, exc)
                     HW["failed"].add(hw_type)
                     backoff = 0.2
+                elif first and not working and index + 1 < len(urls):
+                    index += 1  # this URL never worked: try the next way of getting the stream
+                    _LOG.info("Trying another stream source (%d of %d)", index + 1, len(urls))
+                    backoff = 0.2
+                elif first and not working:
+                    index = 0
                 self.status.emit("Reconnecting…")
             finally:
                 out = self._close_recording(out)
