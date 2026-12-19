@@ -38,6 +38,8 @@ It is not affiliated with Reolink.
 - **System tray**: minimizing or closing the window hides it to the tray, where the app keeps running and alerts keep
   coming. Click the tray icon to bring the window back; right-click it and choose Quit to exit. Both behaviours can be
   turned off in the app settings (gear button). Live video pauses while hidden, unless a clip is being recorded.
+- **One copy at a time:** starting the app again while it is already running (even hidden in the tray) brings the
+  existing window to the front instead of opening a second copy.
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
   motion-zone painter on top of a live snapshot.
@@ -120,6 +122,9 @@ reolink_desktop/
   demo.py                  simulated NVR for --demo
   ui/                      theme, icons, sidebar, live view, controls panel, playback, dialogs
 ```
+
+Settings files are saved safely (written to a temporary file, then swapped in), so a crash or power cut can't leave
+them half written. If one can't be read, it is kept next to it as `devices.json.broken-<date>` instead of being overwritten.
 
 Settings live in `%LOCALAPPDATA%\ReolinkDesktop\Reolink Desktop\devices.json` on Windows and
 `~/.config/ReolinkDesktop/Reolink Desktop/devices.json` on Linux.

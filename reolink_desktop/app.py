@@ -356,6 +356,13 @@ def main(argv: list[str] | None = None) -> int:
     # The window can hide to the tray, and the alert pop-up is its own window,
     # so quit only when the main window really closes (see MainWindow.closeEvent).
     app.setQuitOnLastWindowClosed(False)
+
+    # Only one copy per user: a second launch brings the running window forward and exits.
+    from reolink_desktop.single import SingleInstance
+
+    instance = SingleInstance()
+    if not instance.acquire():
+        return 0
     from reolink_desktop.ui import avstream
 
     avstream.HW["enabled"] = bool(prefs().get("hw_decode", True))
@@ -367,8 +374,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.demo and not any(d.cfg.demo for d in manager.devices.values()):
         manager.add(DeviceConfig(host="demo", name="Demo NVR", demo=True))
     win = MainWindow(manager)
+    instance.on_activate = win.restore_from_tray
     win.show()
     manager.connect_all()
     code = app.exec()
     bridge.stop()
+    instance.release()
     return code
