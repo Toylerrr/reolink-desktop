@@ -207,12 +207,33 @@ class CameraService:
         stream = prefix + stream
         return await self.host.get_snapshot(ch, stream)
 
-    async def rtsp_url(self, ch: int, stream: str = "main") -> Optional[str]:
-        """Live stream URL (RTSP; the tracking lens sub stream is only offered as FLV)."""
+    async def rtsp_url(self, ch: int, stream: str = "main") -> Optional[str | list[str]]:
+        """Live stream URL, or a list of URLs to try in order.
+
+        Usually RTSP. The tracking lens sub stream is not offered over RTSP, so it gets FLV over the
+        device's own protocol, then FLV over plain HTTP (FFmpeg's HTTPS can fail against the device's
+        TLS), then RTMP.
+        """
         ch, prefix = split_channel(ch)
         stream = prefix + stream
         if stream == "autotrack_sub" and hasattr(self.host, "get_flv_stream_source"):
-            return self.host.get_flv_stream_source(ch, stream)
+            urls: list[str] = []
+            flv = self.host.get_flv_stream_source(ch, stream)
+            if flv:
+                urls.append(flv)
+                if flv.startswith("https://"):
+                    rest = flv[len("https://"):]
+                    netloc, _, path = rest.partition("/")
+                    hostname = netloc.rsplit(":", 1)[0] if not netloc.endswith("]") else netloc
+                    urls.append(f"http://{hostname}/{path}")
+            if hasattr(self.host, "get_rtmp_stream_source"):
+                try:
+                    rtmp = self.host.get_rtmp_stream_source(ch, stream)
+                except Exception:  # noqa: BLE001
+                    rtmp = None
+                if rtmp:
+                    urls.append(rtmp)
+            return urls or None
         return await self.host.get_rtsp_stream_source(ch, stream)
 
     # ---- controls ---------------------------------------------------------

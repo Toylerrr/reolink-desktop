@@ -120,17 +120,18 @@ class LiveTile(VideoSurface):
                 self.av.stop()
         self.mode = "idle"
 
-    def _got_url(self, gen: int, url: Optional[str]) -> None:
+    def _got_url(self, gen: int, url: Optional[str | list[str]]) -> None:
         if gen != self._gen:
             return
-        if not url:
+        urls = [url] if isinstance(url, str) else list(url or [])
+        if not urls:
             self._start_snapshots()
             return
         if self.av is not None and not self.want_audio:
             self._update_target()
-            self.av.play(url)
+            self.av.play(urls)
         else:
-            self.pipe.play(url)
+            self.pipe.play(urls[0])
         self._watchdog.start()
 
     def _av_frame(self, img: QImage) -> None:

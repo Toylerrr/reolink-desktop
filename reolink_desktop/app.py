@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reolink_desktop import __version__
+from reolink_desktop import __version__, logsafe
 from reolink_desktop.bridge import AsyncBridge
 from reolink_desktop.config import DeviceConfig, prefs
 from reolink_desktop.devices import DeviceManager
@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="add a simulated NVR so you can try the app without hardware")
     parser.add_argument("--debug", action="store_true", help="verbose logging")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logsafe.install(logging.DEBUG if args.debug else logging.INFO, "%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not args.debug:
         logging.getLogger("reolink_aio").setLevel(logging.WARNING)
 
