@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -45,6 +47,50 @@ def config_dir() -> Path:
     return path
 
 
+def atomic_write_text(path: Path, text: str, private: bool = False) -> None:
+    """Write a file so a crash or power cut leaves either the old or the new content, never half of it.
+
+    The text goes to a temporary file in the same folder, is flushed to disk, then replaces the old file.
+    """
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if private:
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        # On Windows the target can be briefly locked by antivirus or a sync tool; retry a few times.
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _set_aside(path: Path) -> None:
+    """Keep an unreadable file instead of overwriting it with an empty one on the next save."""
+    broken = path.with_name(f"{path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(path, broken)
+        _LOG.error("Moved unreadable %s to %s", path.name, broken)
+    except OSError as exc:
+        _LOG.error("Could not move unreadable %s aside: %s", path, exc)
+
+
 class DeviceStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_dir() / "devices.json"
@@ -56,6 +102,7 @@ class DeviceStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
             _LOG.error("Could not read %s: %s", self.path, exc)
+            _set_aside(self.path)
             return []
         devices = []
         for item in raw.get("devices", []):
@@ -73,11 +120,7 @@ class DeviceStore:
             if not cfg.demo and not self._set_password(cfg.id, pw):
                 item["password"] = pw  # fallback: no keyring backend available
             out.append(item)
-        self.path.write_text(json.dumps({"devices": out}, indent=2), encoding="utf-8")
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+        atomic_write_text(self.path, json.dumps({"devices": out}, indent=2), private=True)
 
     def forget(self, cfg: DeviceConfig) -> None:
         if keyring is not None:
@@ -112,10 +155,13 @@ class Prefs:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_dir() / "prefs.json"
-        try:
-            self.data: dict = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
-        except Exception:  # noqa: BLE001
-            self.data = {}
+        self.data: dict = {}
+        if self.path.exists():
+            try:
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                _LOG.error("Could not read %s: %s", self.path, exc)
+                _set_aside(self.path)
 
     def get(self, key: str, default=None):
         return self.data.get(key, default)
@@ -123,7 +169,7 @@ class Prefs:
     def set(self, key: str, value) -> None:
         self.data[key] = value
         try:
-            self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+            atomic_write_text(self.path, json.dumps(self.data, indent=2))
         except OSError as exc:
             _LOG.warning("Could not save preferences: %s", exc)
 
