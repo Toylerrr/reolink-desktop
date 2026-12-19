@@ -35,6 +35,7 @@ from reolink_desktop.ui.dialogs import DeviceDialog, DeviceInfoDialog
 from reolink_desktop.ui.liveview import LiveView, snapshot_dir
 from reolink_desktop.ui.playback import PlaybackView
 from reolink_desktop.ui.sidebar import Sidebar
+from reolink_desktop.ui.update import UpdateController
 
 APP_NAME = "Reolink Desktop"
 
@@ -83,10 +84,12 @@ class MainWindow(QMainWindow):
         self.alerts = Alerts(manager, self)
         self.alerts.open_camera.connect(self._open_camera)
         self.bell_menu.aboutToShow.connect(lambda: self.alerts.build_menu(self.bell_menu))
+        self.updates = UpdateController(self)
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self._exit_fullscreen)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self, activated=self.toggle_fullscreen)
         self.statusBar().showMessage("Ready")
+        QTimer.singleShot(0, self.updates.report_previous_install)
 
         if not manager.devices:
             QTimer.singleShot(300, self.add_device)
@@ -165,6 +168,14 @@ class MainWindow(QMainWindow):
             a.setEnabled(tray_ok)
             a.setToolTip(tip if tray_ok else "No system tray available on this desktop")
             a.toggled.connect(lambda on, k=key: prefs().set(k, on))
+        m.addSeparator()
+        upd = m.addAction("Check for updates automatically")
+        upd.setCheckable(True)
+        upd.setChecked(self.updates.auto_enabled())
+        upd.setToolTip("Look for a new version at start-up and twice a day.")
+        upd.toggled.connect(self.updates.set_auto)
+        m.addAction("Check for updates now…", self.updates.check_now)
+        m.addSeparator()
         m.addAction("Quit Reolink Desktop", self.quit_app)
 
     def _set_hw_decode(self, on: bool) -> None:
@@ -310,6 +321,7 @@ class MainWindow(QMainWindow):
             self._paused_live = False
             if self.stack.currentIndex() == 0:
                 self.live.resume()
+        self.updates.show_pending()
 
     def quit_app(self) -> None:
         self._quitting = True
