@@ -35,6 +35,9 @@ It is not affiliated with Reolink.
   camera (it appears once the picture is ready; click it to open the camera) or a normal system notification. Alerts are
   skipped while the app is the window in front, unless you turn that on.
   Events are pushed by the NVR/camera when supported, otherwise polled every 3 seconds.
+- **System tray**: minimizing or closing the window hides it to the tray, where the app keeps running and alerts keep
+  coming. Click the tray icon to bring the window back; right-click it and choose Quit to exit. Both behaviours can be
+  turned off in the app settings (gear button). Live video pauses while hidden, unless a clip is being recorded.
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
   motion-zone painter on top of a live snapshot.

@@ -139,13 +139,13 @@ class Alerts(QObject):
         self.tray.activated.connect(lambda reason: reason == QSystemTrayIcon.ActivationReason.Trigger and self._show_window())
         self.tray.messageClicked.connect(self._message_clicked)
         menu = QMenu()
-        menu.addAction("Open Reolink Desktop", self._show_window)
+        menu.addAction("Show Reolink Desktop", self._show_window)
         self.toggle_action = QAction("Desktop alerts on", menu, checkable=True)
         self.toggle_action.setChecked(self.settings()["enabled"])
         self.toggle_action.toggled.connect(lambda on: self.update_settings(enabled=on))
         menu.addAction(self.toggle_action)
         menu.addSeparator()
-        menu.addAction("Quit", window.close)
+        menu.addAction("Quit", getattr(window, "quit_app", window.close))
         self.tray.setContextMenu(menu)
         self._tray_menu = menu
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -299,6 +299,9 @@ class Alerts(QObject):
             self.open_camera.emit(*self._last_click)
 
     def _show_window(self) -> None:
+        if hasattr(self.window, "restore_from_tray"):
+            self.window.restore_from_tray()
+            return
         self.window.showNormal()
         self.window.raise_()
         self.window.activateWindow()
