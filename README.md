@@ -40,6 +40,11 @@ It is not affiliated with Reolink.
   turned off in the app settings (gear button). Live video pauses while hidden, unless a clip is being recorded.
 - **One copy at a time:** starting the app again while it is already running (even hidden in the tray) brings the
   existing window to the front instead of opening a second copy.
+- **Automatic updates:** the app checks GitHub for a new release at start-up and twice a day. When one is out it shows
+  what's new and offers **Install and restart**: the build for your system is downloaded, checked against GitHub's
+  SHA-256 checksum, and swapped in place of the app folder, then the app opens again (your settings are kept, they live
+  elsewhere). Skip a version, or turn the check off, under the gear button. Running from source only links to the
+  download page. The app folder's parent must be writable (for example not `C:\Program Files`), otherwise update by hand.
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
   motion-zone painter on top of a live snapshot.
@@ -94,6 +99,9 @@ PyInstaller does not cross-compile, so build on each OS:
   Zip the whole `dist\ReolinkDesktop` folder to move it to another PC.
 - **Linux:** `./build_linux.sh`, then run `dist/ReolinkDesktop/ReolinkDesktop`.
 
+Pushing a `v*` tag (for example `v0.0.7`) builds both on GitHub Actions and publishes a release. That release is what
+installed copies pick up as an update, so bump `__version__` in `reolink_desktop/__init__.py` to match the tag.
+
 ## Not supported yet
 
 - **Recording schedules:** editing the weekly schedule grid is not available in reolink_aio.
@@ -118,6 +126,7 @@ reolink_desktop/
   camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
   devices.py               saved devices, connections, 3 s polling of motion/AI state
   config.py                devices.json + keyring
+  updater.py               checks GitHub releases, downloads and installs updates
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
   ui/                      theme, icons, sidebar, live view, controls panel, playback, dialogs

@@ -375,6 +375,10 @@ class Alerts(QObject):
         else:
             self.manager.message.emit(f"{title}  ({text})", False)
 
+    def app_notice(self, title: str, text: str) -> None:
+        """A notice about the app itself; clicking it just opens the window."""
+        self._notify(title, text, None)
+
     def _pip_open(self, dev_id: str, ch: int) -> None:
         self.pip.dismiss()
         self._show_window()
