@@ -143,7 +143,8 @@ class DemoHost:
         pass
 
     async def snapshot_past(self, ch, when, stream="sub"):
-        return await self.get_snapshot(ch, stream)
+        await asyncio.sleep(0.2)
+        return self._render(ch, stream, when.timestamp())
 
     # async API
     async def get_host_data(self):
@@ -163,9 +164,11 @@ class DemoHost:
     async def get_snapshot(self, ch, stream="main"):
         await asyncio.sleep(0.05)
         self._pan[ch] += self._move[ch] * 0.15
+        return self._render(ch, stream, time.time())
+
+    def _render(self, ch, stream, t):
         w, h = (1280, 720) if stream.endswith("main") else (640, 360)
         img = QImage(w, h, QImage.Format.Format_RGB32)
-        t = time.time()
         p = QPainter(img)
         night = self._state[ch].get("ir") and int(t / 20) % 2
         sky = QColor(40, 40, 40) if night else QColor(90, 140, 200)
@@ -182,7 +185,7 @@ class DemoHost:
         p.setPen(Qt.GlobalColor.white)
         p.setFont(QFont("Sans", int(h / 24)))
         lens = " (Tracking)" if stream.startswith("autotrack") else ""
-        p.drawText(20, int(h / 12), f"{self._names[ch]}{lens}  {time.strftime('%Y-%m-%d %H:%M:%S')}  [DEMO]")
+        p.drawText(20, int(h / 12), f"{self._names[ch]}{lens}  {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))}  [DEMO]")
         p.end()
         ba = QByteArray()
         buf = QBuffer(ba)

@@ -51,6 +51,8 @@ It is not affiliated with Reolink.
 - **Two-way talk (experimental)** (microphone button in Live View): talk through the selected camera's speaker
   using your default microphone. reolink_aio has no talk support, so this speaks Reolink's port 9000 protocol
   directly, following the open-source Neolink project. It may break with firmware updates.
+- **Recording thumbnails:** each row in the recordings list shows a small picture from that clip. They load as you scroll
+  and are kept in memory only.
 - **Synced playback** (layers button on Playback): other cameras appear under the main video showing the same moment,
   updated every few seconds. Click cameras on the left to add them, click a small view to make it the main one.
 - Snapshots (camera button) go to `Pictures/ReolinkDesktop`. Full screen with F11, Esc to leave.
