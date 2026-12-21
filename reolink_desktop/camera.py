@@ -195,7 +195,7 @@ class CameraService:
         h = self.host
         state: dict[str, Any] = {
             "motion": bool(_m(h, "motion_detected", ch, default=False)),
-            "ai": {t: bool(_m(h, "ai_detected", ch, t, default=False)) for t in ai_types},
+            "ai": {t: bool(_safe(lambda t=t: h.ai_detected(object_type=t, channel=ch), default=False)) for t in ai_types},
         }
         if caps.get("ir_lights"):
             state["ir"] = _m(h, "ir_enabled", ch)
@@ -225,7 +225,7 @@ class CameraService:
     async def snapshot(self, ch: int, stream: str = "main") -> Optional[bytes]:
         ch, prefix = split_channel(ch)
         stream = prefix + stream
-        return await self.host.get_snapshot(ch, stream)
+        return await self.host.get_snapshot(ch, stream=stream)
 
     async def rtsp_url(self, ch: int, stream: str = "main") -> Optional[str | list[str]]:
         """Live stream URL, or a list of URLs to try in order.
@@ -238,7 +238,7 @@ class CameraService:
         stream = prefix + stream
         if stream == "autotrack_sub" and hasattr(self.host, "get_flv_stream_source"):
             urls: list[str] = []
-            flv = self.host.get_flv_stream_source(ch, stream)
+            flv = self.host.get_flv_stream_source(ch, stream=stream)
             if flv:
                 urls.append(flv)
                 if flv.startswith("https://"):
@@ -248,13 +248,13 @@ class CameraService:
                     urls.append(f"http://{hostname}/{path}")
             if hasattr(self.host, "get_rtmp_stream_source"):
                 try:
-                    rtmp = self.host.get_rtmp_stream_source(ch, stream)
+                    rtmp = self.host.get_rtmp_stream_source(ch, stream=stream)
                 except Exception:  # noqa: BLE001
                     rtmp = None
                 if rtmp:
                     urls.append(rtmp)
             return urls or None
-        return await self.host.get_rtsp_stream_source(ch, stream)
+        return await self.host.get_rtsp_stream_source(ch, stream=stream)
 
     # ---- controls ---------------------------------------------------------
     async def set_ir(self, ch: int, on: bool) -> None:
