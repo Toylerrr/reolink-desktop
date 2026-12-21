@@ -23,6 +23,7 @@ from reolink_desktop.ui.common import Dot, tool_button
 STATUS_TEXT = {
     "connected": ("Connected", theme.ONLINE),
     "connecting": ("Connecting…", "#f0b429"),
+    "reconnecting": ("Offline, reconnecting…", "#f0b429"),
     "error": ("Offline", theme.DANGER),
     "disconnected": ("Disconnected", theme.OFFLINE),
 }
@@ -111,7 +112,7 @@ class DeviceCard(QFrame):
         text, color = STATUS_TEXT.get(dev.status, ("", theme.OFFLINE))
         status_row.addWidget(Dot(color, 6))
         st = QLabel(text, objectName="deviceStatus")
-        if dev.status == "error":
+        if dev.error:
             st.setToolTip(dev.error)
         status_row.addWidget(st, 1)
         single = len(dev.channels) == 1 and not dev.summary.get("is_nvr")
@@ -122,7 +123,7 @@ class DeviceCard(QFrame):
             status_row.addWidget(wifi)
         lay.addLayout(status_row)
 
-        if dev.status == "error" and dev.error:
+        if dev.error:
             err = QLabel(dev.error)
             err.setWordWrap(True)
             err.setStyleSheet(f"color:{theme.MUTED}; font-size:8.5pt;")

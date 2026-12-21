@@ -16,6 +16,11 @@ It is not affiliated with Reolink.
 
 - **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
   channels (online and offline), and a red dot shows live motion or AI detection.
+- **Automatic reconnect:** if an NVR or camera restarts, loses power or drops off the network, the app notices (usually
+  within a minute), shows it as "Offline, reconnecting…" and keeps trying until it is back, also when it was off as the app
+  started. Live video and alerts then continue by themselves. You get a notification when a device has been offline for
+  3 minutes (while desktop alerts are on), and another when it is back. The app stops trying only if the device refuses
+  the password, so it can't lock your account.
 - **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
   for single view. Scroll the mouse wheel on any video (live or playback) to zoom in, drag to move around, middle-click to reset. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
   Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.

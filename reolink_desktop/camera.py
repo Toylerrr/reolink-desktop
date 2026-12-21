@@ -5,6 +5,7 @@ thread never reads Host internals while the asyncio thread is mutating them.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 from pathlib import Path
@@ -12,6 +13,13 @@ from typing import Any, Callable, Optional
 
 from reolink_aio.api import Host
 from reolink_aio.enums import VodRequestType
+from reolink_aio.exceptions import (
+    CredentialsInvalidError,
+    LoginError,
+    LoginPrivacyModeError,
+    ReolinkConnectionError,
+    ReolinkTimeoutError,
+)
 
 from reolink_desktop.config import DeviceConfig
 from reolink_desktop.media import HLS, find_ffmpeg
@@ -49,6 +57,31 @@ WIDE, TELE = 0, 1  # sub channels of a dual-lens camera
 # A dual-lens camera (e.g. TrackMix on an NVR) is shown as two channels. The tracking lens gets a
 # virtual channel number LENS_OFFSET + channel; its streams are the "autotrack_*" streams of the real channel.
 LENS_OFFSET = 100
+
+
+# Upper limits for one attempt (seconds), so a device that stops answering halfway can't stall the app.
+CONNECT_TIMEOUT = 180
+STATES_TIMEOUT = 90
+MOTION_TIMEOUT = 45
+BC_KEEPALIVE = 93  # Baichuan command that only checks that the device answers
+
+
+def is_rejected(exc: BaseException) -> bool:
+    """The device refused the user name or password. Trying again could lock the account."""
+    return isinstance(exc, CredentialsInvalidError)
+
+
+def no_connection(exc: BaseException) -> bool:
+    """Nothing answered at the device's address (reolink_aio may wrap this in a login error)."""
+    kinds = (ReolinkConnectionError, ReolinkTimeoutError, OSError)
+    return isinstance(exc, kinds) or isinstance(exc.__cause__, kinds)
+
+
+def is_unreachable(exc: BaseException) -> bool:
+    """The device can't be used right now, as opposed to one command that failed."""
+    if isinstance(exc, LoginPrivacyModeError):
+        return False  # it answers, but the lens is switched off
+    return isinstance(exc, (ReolinkConnectionError, ReolinkTimeoutError, LoginError, CredentialsInvalidError, OSError))
 
 
 def split_channel(ch: int) -> tuple[int, str]:
@@ -130,6 +163,7 @@ class CameraService:
     def __init__(self, host: Any = None, cfg: Optional[DeviceConfig] = None) -> None:
         self.host = host
         self.cfg = cfg
+        self.ready = False  # connect() has finished once, so refresh() can also bring back a lost connection
 
     @classmethod
     def from_config(cls, cfg: DeviceConfig) -> "CameraService":
@@ -145,9 +179,11 @@ class CameraService:
         if self.host is None:
             cfg = self.cfg
             self.host = Host(cfg.host, cfg.username, cfg.password, port=cfg.port or None, use_https=cfg.use_https)
-        await self.host.get_host_data()
-        await self.host.get_states()
-        await self._subscribe_push()
+        async with asyncio.timeout(CONNECT_TIMEOUT):
+            await self.host.get_host_data()
+            await self.host.get_states()
+            await self._subscribe_push()
+        self.ready = True
         return self._device_summary()
 
     # Called (on the asyncio thread) when the device pushes an event; set by DeviceManager.
@@ -232,6 +268,7 @@ class CameraService:
             "num_channels": _safe(lambda: h.num_channels, default=len(channels)),
             "rtsp_port": _safe(lambda: h.rtsp_port, default=None),
             "channels": channels,
+            "unknown_cameras": self._unknown_cameras(),
         }
 
     def _channel_summary(self, ch: int) -> dict:
@@ -321,14 +358,37 @@ class CameraService:
         return dict(state, motion=bool(_m(h, "motion_detected", ch, lens, default=False)), ai=ai, smart=self._smart_state(ch, lens))
 
     async def refresh(self, full: bool = False) -> dict:
-        """Poll motion/AI state; with full=True also refresh all settings."""
-        if full:
-            await self.host.get_states()
-        try:
-            await self.host.get_motion_state_all_ch()
-        except Exception as exc:  # noqa: BLE001
-            _LOG.debug("Motion poll failed: %s", exc)
+        """Poll motion/AI state; with full=True also refresh all settings.
+
+        Raises when the device can't be reached (see is_unreachable). After an outage this also logs in
+        again, and the event push restores itself.
+        """
+        h = self.host
+        if full or not h.channels:  # without cameras the motion poll below doesn't contact the device
+            async with asyncio.timeout(STATES_TIMEOUT):
+                await h.get_states()
+        async with asyncio.timeout(MOTION_TIMEOUT):
+            if getattr(h, "baichuan_only", False) and not h.is_battery:
+                await h.baichuan.send(cmd_id=BC_KEEPALIVE)  # the motion poll hides timeouts on these devices
+            try:
+                await h.get_motion_state_all_ch()
+            except Exception as exc:  # noqa: BLE001
+                if is_unreachable(exc):
+                    raise
+                _LOG.debug("Motion poll failed: %s", exc)
         return self._device_summary()
+
+    def _unknown_cameras(self) -> list[int]:
+        """Online channels that didn't answer yet when we connected, e.g. because the NVR was still starting.
+
+        reolink_aio reads a camera's features only while connecting, so these need a new connection.
+        """
+        h = self.host
+        if not _safe(lambda: h.is_nvr, default=False):
+            return []
+        answered = getattr(h, "_channel_online_check", {})
+        known = {ch for ch in h.channels if answered.get(ch, True)} | set(getattr(h, "_other_brand_channels", ()))
+        return sorted(ch for ch, on in getattr(h, "_channel_online", {}).items() if on and ch not in known)
 
     async def snapshot(self, ch: int, stream: str = "main") -> Optional[bytes]:
         ch, prefix = split_channel(ch)

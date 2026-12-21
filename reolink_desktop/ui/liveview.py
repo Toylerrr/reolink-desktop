@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QInputDialog,
 
 from reolink_desktop.camera import LENS_OFFSET, split_channel
 from reolink_desktop.config import prefs
-from reolink_desktop.devices import DeviceManager
+from reolink_desktop.devices import Device, DeviceManager
 from reolink_desktop.ui import icons
 from reolink_desktop.ui.common import tool_button
 from reolink_desktop.ui.controls import ControlPanel
@@ -28,6 +28,10 @@ FIRST_FRAME_TIMEOUT_MS = 30000
 
 Slot_ = Optional[tuple[str, int]]
 EMPTY_TEXT = "Select this tile, then click a camera on the left"
+
+
+def offline_text(dev: Device) -> str:
+    return "Device offline, reconnecting…" if dev.status == "reconnecting" else "Device offline"
 
 
 class LiveTile(VideoSurface):
@@ -85,7 +89,7 @@ class LiveTile(VideoSurface):
         title = ch_info["name"] if ch_info else ""
         self.set_overlay(title=title)
         if dev is None or dev.status != "connected":
-            self.clear("Device offline" if dev else "Removed device")
+            self.clear(offline_text(dev) if dev else "Removed device")
             self.mode = "idle"
             return
         if ch_info is not None and not ch_info.get("online", True):
@@ -611,11 +615,13 @@ class LiveView(QWidget):
             self._autofill()
         for tile in self.tiles[: self.layout_n]:
             if tile.slot and tile.slot[0] == dev_id:
-                if dev.status == "connected" and tile.mode == "idle":
-                    tile.start()
-                elif dev.status != "connected" and tile.mode != "idle":
+                if dev.status == "connected":
+                    # streams are stopped on purpose while another tab is open or the app is in the tray
+                    if tile.mode == "idle" and self.isVisible():
+                        tile.start()
+                else:
                     tile.stop()
-                    tile.clear("Device offline")
+                    tile.clear(offline_text(dev))
                 tile.refresh_overlay()
         if self.selected_tile().slot and self.selected_tile().slot[0] == dev_id:
             self.panel.refresh()
