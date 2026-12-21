@@ -1,4 +1,4 @@
-"""Small pictures for the recordings list."""
+"""Pictures from recordings, for the recordings list and the event feed."""
 from __future__ import annotations
 
 import datetime as dt
@@ -35,11 +35,11 @@ def thumb_time(clip: dict, wanted: str = "") -> dt.datetime:
     return clip["start"] + min(dt.timedelta(seconds=5), (clip["end"] - clip["start"]) / 2)
 
 
-def _icon(draw: Callable[[QPainter, QRectF], None], ratio: float) -> QIcon:
-    pm = QPixmap(THUMB_SIZE * ratio)
+def _icon(draw: Callable[[QPainter, QRectF], None], ratio: float, area: QSize) -> QIcon:
+    pm = QPixmap(area * ratio)
     pm.setDevicePixelRatio(ratio)
     pm.fill(Qt.GlobalColor.transparent)
-    rect = QRectF(0, 0, THUMB_SIZE.width(), THUMB_SIZE.height())
+    rect = QRectF(0, 0, area.width(), area.height())
     p = QPainter(pm)
     p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
     path = QPainterPath()
@@ -52,25 +52,25 @@ def _icon(draw: Callable[[QPainter, QRectF], None], ratio: float) -> QIcon:
     return icon
 
 
-def placeholder_icon(ratio: float) -> QIcon:
+def placeholder_icon(ratio: float, area: QSize = THUMB_SIZE) -> QIcon:
     def draw(p: QPainter, rect: QRectF) -> None:
         p.fillRect(rect, QColor(theme.HOVER))
         glyph = QRectF(0, 0, 16, 16)
         glyph.moveCenter(rect.center())
         icons.icon("film").paint(p, glyph.toRect())
 
-    return _icon(draw, ratio)
+    return _icon(draw, ratio, area)
 
 
-def picture_icon(img: QImage, ratio: float) -> QIcon:
+def picture_icon(img: QImage, ratio: float, area: QSize = THUMB_SIZE) -> QIcon:
     def draw(p: QPainter, rect: QRectF) -> None:
-        size = THUMB_SIZE * ratio
+        size = area * ratio
         scaled = img.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         source = QRectF(0, 0, size.width(), size.height())
         source.moveCenter(QRectF(scaled.rect()).center())
         p.drawImage(rect, scaled, source)
 
-    return _icon(draw, ratio)
+    return _icon(draw, ratio, area)
 
 
 async def _fetch(service: CameraService, ch: int, when: dt.datetime) -> Optional[bytes]:
@@ -80,68 +80,76 @@ async def _fetch(service: CameraService, ch: int, when: dt.datetime) -> Optional
         return await service.past_snapshot(ch, when, "main")
 
 
-class ClipThumbnails(QObject):
-    """Fills in the pictures of the rows on screen, one request at a time so playback keeps priority.
+KEY_ROLE = Qt.ItemDataRole.UserRole + 1  # (slot, time) of the picture a row shows
+
+
+class Thumbnails(QObject):
+    """Loads the pictures of the rows on screen, one request at a time so the device stays responsive.
 
     Pictures are kept in memory only, they are never written to disk.
     """
 
-    def __init__(self, manager: DeviceManager, view: QListWidget) -> None:
+    def __init__(self, manager: DeviceManager, view: QListWidget, area: QSize, max_cached: int) -> None:
         super().__init__(view)
         self.manager = manager
         self.view = view
-        self.slot: Optional[tuple[str, int]] = None
+        self.area = area
+        self.max_cached = max_cached
         self._cache: OrderedDict[tuple, QIcon] = OrderedDict()
         self._failed: set[tuple] = set()
-        self._failures = 0
+        self._failures: dict[tuple[str, int], int] = {}  # in a row, per camera
         self._busy = False
         self._ratio = view.devicePixelRatioF()
-        self._placeholder = placeholder_icon(self._ratio)
-        view.setIconSize(THUMB_SIZE)
+        self.placeholder = placeholder_icon(self._ratio, area)
         self._timer = QTimer(self, singleShot=True, interval=150)  # wait until scrolling pauses
         self._timer.timeout.connect(self._next)
         view.verticalScrollBar().valueChanged.connect(self.schedule)
         view.verticalScrollBar().rangeChanged.connect(self.schedule)
 
-    def reset(self, slot: tuple[str, int]) -> None:
-        """A new list is being loaded: try again what failed before."""
-        self.slot = slot
+    def retry_failed(self) -> None:
         self._failed.clear()
-        self._failures = 0
+        self._failures.clear()
 
-    def add(self, item: QListWidgetItem, clip: dict, wanted: str = "") -> None:
-        """Give a row its picture, or a placeholder until it arrives."""
-        when = thumb_time(clip, wanted)
-        item.setData(Qt.ItemDataRole.UserRole + 1, when)
-        item.setIcon(self._cache.get((self.slot, when), self._placeholder))
-        self.schedule()
+    def picture(self, key: tuple) -> QIcon:
+        """The picture, or a placeholder until it arrives."""
+        icon = self._cache.get(key)
+        if icon is None:
+            return self.placeholder
+        self._cache.move_to_end(key)
+        return icon
+
+    def loaded(self, key: tuple) -> None:
+        """A picture arrived: show it."""
+        raise NotImplementedError
 
     def schedule(self, *_args) -> None:
         self._timer.start()
 
-    def _missing(self) -> Optional[dt.datetime]:
+    def _service(self, slot: tuple[str, int]) -> Optional[CameraService]:
+        dev = self.manager.get(slot[0])
+        return dev.service if dev and dev.status == "connected" else None
+
+    def _missing(self) -> Optional[tuple]:
         """The first row on screen that still needs a picture."""
         area = self.view.viewport().rect()
         for i in range(self.view.count()):
             item = self.view.item(i)
-            when = item.data(Qt.ItemDataRole.UserRole + 1)
-            key = (self.slot, when)
-            if when is None or key in self._cache or key in self._failed:
+            key = item.data(KEY_ROLE)
+            if key is None or key in self._cache or key in self._failed:
+                continue
+            if self._failures.get(key[0], 0) >= MAX_FAILURES or self._service(key[0]) is None:
                 continue
             if self.view.visualItemRect(item).intersects(area):
-                return when
+                return key
         return None
 
     def _next(self) -> None:
-        if self._busy or self.slot is None or self._failures >= MAX_FAILURES or not self.view.isVisible():
+        if self._busy or not self.view.isVisible():
             return
-        dev = self.manager.get(self.slot[0])
-        if not dev or not dev.service or dev.status != "connected":
+        key = self._missing()
+        if key is None:
             return
-        when = self._missing()
-        if when is None:
-            return
-        key = (self.slot, when)
+        slot, when = key
         self._busy = True
 
         def done(data: Optional[bytes]) -> None:
@@ -150,23 +158,44 @@ class ClipThumbnails(QObject):
                 fail(None)
                 return
             self._busy = False
-            self._failures = 0
-            self._cache[key] = picture_icon(img, self._ratio)
-            while len(self._cache) > MAX_CACHED:
+            self._failures.pop(slot, None)
+            self._cache[key] = picture_icon(img, self._ratio, self.area)
+            while len(self._cache) > self.max_cached:
                 self._cache.popitem(last=False)
-            if key[0] == self.slot:
-                for i in range(self.view.count()):
-                    item = self.view.item(i)
-                    if item.data(Qt.ItemDataRole.UserRole + 1) == when:
-                        item.setIcon(self._cache[key])
+            self.loaded(key)
             self._next()
 
         def fail(_e) -> None:
             self._busy = False
-            if key[0] == self.slot:
-                self._failed.add(key)
-                self._failures += 1
+            self._failed.add(key)
+            self._failures[slot] = self._failures.get(slot, 0) + 1
             self._next()
 
         # not manager.run(): a missing picture is not worth an error message
-        self.manager.bridge.submit(_fetch(dev.service, self.slot[1], when), done, fail)
+        self.manager.bridge.submit(_fetch(self._service(slot), slot[1], when), done, fail)
+
+
+class ClipThumbnails(Thumbnails):
+    """The small pictures in the recordings list, which shows one camera at a time."""
+
+    def __init__(self, manager: DeviceManager, view: QListWidget) -> None:
+        super().__init__(manager, view, THUMB_SIZE, MAX_CACHED)
+        self.slot: Optional[tuple[str, int]] = None
+        view.setIconSize(THUMB_SIZE)
+
+    def reset(self, slot: tuple[str, int]) -> None:
+        """A new list is being loaded: try again what failed before."""
+        self.slot = slot
+        self.retry_failed()
+
+    def add(self, item: QListWidgetItem, clip: dict, wanted: str = "") -> None:
+        key = (self.slot, thumb_time(clip, wanted))
+        item.setData(KEY_ROLE, key)
+        item.setIcon(self.picture(key))
+        self.schedule()
+
+    def loaded(self, key: tuple) -> None:
+        for i in range(self.view.count()):
+            item = self.view.item(i)
+            if item.data(KEY_ROLE) == key:
+                item.setIcon(self._cache[key])

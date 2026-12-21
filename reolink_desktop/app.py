@@ -32,6 +32,7 @@ from reolink_desktop.ui.common import tool_button
 from reolink_desktop.ui.alerts import Alerts
 from reolink_desktop.ui.camsettings import CameraSettingsDialog
 from reolink_desktop.ui.dialogs import DeviceDialog, DeviceInfoDialog
+from reolink_desktop.ui.events import EventFeed
 from reolink_desktop.ui.liveview import LiveView, snapshot_dir
 from reolink_desktop.ui.playback import PlaybackView
 from reolink_desktop.ui.sidebar import Sidebar
@@ -67,7 +68,9 @@ class MainWindow(QMainWindow):
         self.live = LiveView(manager)
         self.playback = PlaybackView(manager)
         self.stack.addWidget(self.live)
+        self.events = EventFeed(manager)
         self.stack.addWidget(self.playback)
+        self.stack.addWidget(self.events)
         body.addWidget(self.stack, 1)
         root.addLayout(body, 1)
         self.setCentralWidget(central)
@@ -79,6 +82,8 @@ class MainWindow(QMainWindow):
         self.live.selection_changed.connect(self._live_selection)
         self.live.fullscreen_toggled.connect(self.toggle_fullscreen)
         self.live.settings_requested.connect(self._channel_settings)
+        self.events.open_event.connect(self._open_event)
+        self.events.solo_changed.connect(lambda: self.sidebar.set_selected(self.events.solo))
         manager.message.connect(self._message)
 
         self.alerts = Alerts(manager, self)
@@ -106,7 +111,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(brand)
         lay.addStretch(1)
         self.tabs = QButtonGroup(self)
-        for i, text in enumerate(("Live View", "Playback")):
+        for i, text in enumerate(("Live View", "Playback", "Events")):
             b = QPushButton(text, objectName="navTab")
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -195,6 +200,10 @@ class MainWindow(QMainWindow):
             if slot and self.playback.slot is None:
                 self.playback.set_channel(*slot)
                 self.sidebar.set_selected(slot)
+        elif index == 2:
+            self.live.stop_all()
+            self.playback.stop(keep_current=True)
+            self.sidebar.set_selected(self.events.solo)
         else:
             self.playback.stop(keep_current=True)
             self.live.resume()
@@ -204,6 +213,8 @@ class MainWindow(QMainWindow):
     def _channel_activated(self, dev_id: str, ch: int) -> None:
         if self.stack.currentIndex() == 0:
             self.live.show_channel(dev_id, ch)
+        elif self.stack.currentIndex() == 2:
+            self.events.toggle_solo(dev_id, ch)
         elif self.playback.sync_enabled() and self.playback.slot is not None:
             self.playback.add_sync(dev_id, ch)
         else:
@@ -222,6 +233,11 @@ class MainWindow(QMainWindow):
             self.live.select_tile(idx % self.live.layout_n)
         if self.live.layout_n != 1:
             self.live._tile_double_clicked(self.live.selected_index)
+
+    def _open_event(self, dev_id: str, ch: int, when) -> None:
+        self.playback.open_at(dev_id, ch, when)
+        self.switch_tab(1)
+        self.sidebar.set_selected((dev_id, ch))
 
     def _live_selection(self, slot) -> None:
         if self.stack.currentIndex() == 0:

@@ -1,9 +1,9 @@
 """Small reusable widgets."""
 from __future__ import annotations
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
+from PySide6.QtCore import Property, QDate, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QPainter, QTextCharFormat
+from PySide6.QtWidgets import QAbstractButton, QCalendarWidget, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
 
 from reolink_desktop.ui import icons, theme
 
@@ -109,3 +109,20 @@ def row(label: str, widget: QWidget) -> QWidget:
     lay.addStretch(1)
     lay.addWidget(widget)
     return w
+
+
+def calendar_widget() -> QCalendarWidget:
+    """A calendar in the app's style, up to today."""
+    cal = QCalendarWidget()
+    cal.setGridVisible(False)
+    cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+    cal.setMaximumDate(QDate.currentDate())
+    for name, icon_name in (("qt_calendar_prevmonth", "chevron-left"), ("qt_calendar_nextmonth", "chevron-right")):
+        btn = cal.findChild(QWidget, name)
+        if btn is not None:
+            btn.setIcon(icons.icon(icon_name))
+    weekend = QTextCharFormat()
+    weekend.setForeground(QBrush(QColor(theme.TEXT)))
+    for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+        cal.setWeekdayTextFormat(day, weekend)
+    return cal

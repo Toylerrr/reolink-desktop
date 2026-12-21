@@ -78,6 +78,39 @@ def attach_events(clips: list[dict], events: list[dict]) -> None:
                 clip["events"].append({"start": start, "end": end, "triggers": ev["triggers"]})
 
 
+PLAY_LEAD = dt.timedelta(seconds=3)  # start playing an event a little before it was detected
+MERGE_GAP = dt.timedelta(seconds=2)
+
+
+def feed_events(clips: list[dict], day: dt.date) -> list[dict]:
+    """The detections in a day's recordings, oldest first.
+
+    "exact" is False when the device only says that something was detected somewhere in the recording.
+    "play" is the moment to start playing from.
+    """
+    out: list[dict] = []
+    for clip in sorted(clips, key=lambda c: c["start"]):
+        found = clip["events"] or [clip]
+        for ev in sorted(found, key=lambda e: e["start"]):
+            triggers = [t for t in ev["triggers"] if t not in ("Timer", "Manual")]
+            if not triggers or ev["start"].date() != day:
+                continue
+            last = out[-1] if out else None
+            if last and ev is not clip and last["exact"] and last["triggers"] == triggers and ev["start"] - last["end"] <= MERGE_GAP:
+                last["end"] = max(last["end"], ev["end"])  # one event that continues in the next recording
+                continue
+            out.append(
+                {
+                    "start": ev["start"],
+                    "end": ev["end"],
+                    "triggers": triggers,
+                    "exact": ev is not clip,
+                    "play": max(clip["start"], ev["start"] - PLAY_LEAD),
+                }
+            )
+    return out
+
+
 def _m(obj: Any, name: str, *args, default=None):
     """Call obj.name(*args), returning default if missing or failing."""
     fn = getattr(obj, name, None)
@@ -490,6 +523,10 @@ class CameraService:
         attach_events(out, await self._event_times(ch, start, end, stream))
         out.sort(key=lambda r: r["start"], reverse=True)
         return out
+
+    async def day_events(self, ch: int, day: dt.date) -> list[dict]:
+        """Everything a camera detected on a day, see feed_events()."""
+        return feed_events(await self.recordings(ch, day), day)
 
     async def _event_times(self, ch: int, start: dt.datetime, end: dt.datetime, stream: str) -> list[dict]:
         """When each detection happened, or [] if the device can't tell.

@@ -11,7 +11,6 @@ from PySide6.QtCore import QDate, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QShortcut, QTextCharFormat
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
-    QCalendarWidget,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -27,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import icons, theme
-from reolink_desktop.ui.common import section_label, tool_button
+from reolink_desktop.ui.common import calendar_widget, section_label, tool_button
 from reolink_desktop.ui.liveview import save_image
 from reolink_desktop.ui.thumbs import ClipThumbnails
 from reolink_desktop.ui.timeline import DayTimeline
@@ -197,19 +196,8 @@ class PlaybackView(QWidget):
         self.lbl_cam = QLabel("No camera selected", objectName="panelTitle")
         self.lbl_cam.setWordWrap(True)
         sd.addWidget(self.lbl_cam)
-        self.calendar = QCalendarWidget()
-        self.calendar.setGridVisible(False)
-        self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
-        self.calendar.setMaximumDate(QDate.currentDate())
+        self.calendar = calendar_widget()
         self.calendar.setFixedHeight(250)
-        for name, icon_name in (("qt_calendar_prevmonth", "chevron-left"), ("qt_calendar_nextmonth", "chevron-right")):
-            btn = self.calendar.findChild(QWidget, name)
-            if btn is not None:
-                btn.setIcon(icons.icon(icon_name))
-        wk = QTextCharFormat()
-        wk.setForeground(QBrush(QColor(theme.TEXT)))
-        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
-            self.calendar.setWeekdayTextFormat(day, wk)
         self.calendar.selectionChanged.connect(self.load_clips)
         self.calendar.currentPageChanged.connect(lambda y, m: self._load_days(y, m))
         sd.addWidget(self.calendar)
@@ -276,6 +264,26 @@ class PlaybackView(QWidget):
         self._load_days(self.calendar.yearShown(), self.calendar.monthShown())
         self.load_clips()
 
+    def open_at(self, dev_id: str, ch: int, when: dt.datetime) -> None:
+        """Show a camera's recordings of a day and play from that moment (event feed)."""
+        day = QDate(when.year, when.month, when.day)
+        same_camera = self.slot == (dev_id, ch)
+        if same_camera and self.calendar.selectedDate() == day and any(c["start"] <= when < c["end"] for c in self.clips):
+            self.jump_to(when)
+            return
+        self._pending_jump = when
+        self.calendar.setMaximumDate(QDate.currentDate())  # the app may have been running since yesterday
+        self.calendar.blockSignals(True)  # load once, below
+        self.calendar.setSelectedDate(day)
+        self.calendar.blockSignals(False)
+        if same_camera:
+            self.stop()
+            self._load_days(day.year(), day.month())
+            self.load_clips()
+        else:
+            self.set_channel(dev_id, ch)
+        self.surface.clear("Loading recording…")
+
     def _load_days(self, year: int, month: int) -> None:
         for d in self._marked_days:
             self.calendar.setDateTextFormat(d, QTextCharFormat())
@@ -326,6 +334,8 @@ class PlaybackView(QWidget):
 
         def fail(_e) -> None:
             if req == self._req:
+                self._pending_jump = None
+                self.surface.clear("Could not search the recordings.")
                 self.lbl_count.setText("Search failed")
                 self.timeline.set_clips([])
 
