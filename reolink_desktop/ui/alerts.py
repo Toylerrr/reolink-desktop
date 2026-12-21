@@ -244,6 +244,7 @@ class Alerts(QObject):
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
         manager.device_updated.connect(self._device_updated)
+        manager.offline_notice.connect(self._offline_notice)
         self.pip = AlertPip(manager)
         self.pip.open_requested.connect(self._pip_open)
 
@@ -332,6 +333,9 @@ class Alerts(QObject):
     def _device_updated(self, dev_id: str) -> None:
         dev = self.manager.get(dev_id)
         if dev is None or dev.status != "connected":
+            # forget what was going on, so that something seen right after reconnecting raises an alert
+            for key in [k for k in self._state if k[0] == dev_id]:
+                del self._state[key]
             return
         s = self.settings()
         seen_real: set[int] = set()
@@ -370,6 +374,17 @@ class Alerts(QObject):
             name = info["name"] if info.get("own_events") else info["name"].replace(" (Wide)", "")
             title = f"{what} – {name}"
             self._alert((dev_id, info["channel"]), title, f"{dev.title} · {time.strftime('%H:%M:%S')}")
+
+    def _offline_notice(self, dev_id: str, offline: bool) -> None:
+        dev = self.manager.get(dev_id)
+        if dev is None or not self.settings()["enabled"]:
+            return
+        if not offline:
+            self.app_notice(f"{dev.title} is back online", "Alerts for its cameras work again.")
+        elif dev.status == "error":
+            self.app_notice(f"{dev.title} is offline", f"There are no alerts from its cameras until this is fixed: {dev.error}")
+        else:
+            self.app_notice(f"{dev.title} is offline", "There are no alerts from its cameras. The app keeps trying to reconnect.")
 
     @staticmethod
     def _describe(kind: str, zones: dict, labels: dict) -> str:
