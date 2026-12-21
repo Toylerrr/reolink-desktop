@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -170,6 +171,10 @@ class CameraSettingsDialog(QDialog):
             self.cmb_flood = QComboBox()
             self.cmb_flood.addItems(data["floodlight_modes"])
             gf.addRow("Floodlight mode", self.cmb_flood)
+        if data["can_reboot"]:
+            reboot = QPushButton("Restart camera…")
+            reboot.clicked.connect(self._reboot)
+            gf.addRow("", reboot)
         tabs.addTab(g, "General")
 
         # Image
@@ -214,6 +219,9 @@ class CameraSettingsDialog(QDialog):
             df.addRow(QLabel("This camera does not offer detection settings."))
         tabs.addTab(de, "Detection")
 
+        # Tracking and home position
+        self._build_tracking(tabs, data)
+
         # Motion zone
         self.zone: Optional[ZoneEditor] = None
         zw = QWidget()
@@ -247,6 +255,75 @@ class CameraSettingsDialog(QDialog):
         buttons.addWidget(cancel)
         buttons.addWidget(self.btn_save)
         self.lay.addLayout(buttons)
+
+    def _spin(self, value, lo: int, hi: int, suffix: str = "") -> QSpinBox:
+        s = QSpinBox()
+        value = int(value or 0)
+        s.setRange(min(lo, value), max(hi, value))
+        s.setSuffix(suffix)
+        s.setValue(value)
+        return s
+
+    def _build_tracking(self, tabs: QTabWidget, data: dict) -> None:
+        caps, track = data["caps"], data["track"]
+        self.track_get: dict = {}  # setting -> function that reads its widget
+        self.sp_guard: Optional[QSpinBox] = None
+        page = QWidget()
+        form = QFormLayout(page)
+        if caps["auto_track"]:
+            on = ToggleSwitch()
+            on.setChecked(bool(track["enable"]))
+            form.addRow("Auto-tracking", on)
+            self.track_get["enable"] = on.isChecked
+            if caps["auto_track_method"] and data["track_methods"]:
+                method = QComboBox()
+                for value, text in data["track_methods"].items():
+                    method.addItem(text, value)
+                method.setCurrentIndex(method.findData(track["method"]))
+                form.addRow("Follow using", method)
+                self.track_get["method"] = method.currentData
+            for key, cap, label in (("disappear_time", "auto_track_disappear_time", "Return after the target is gone"),
+                                    ("stop_time", "auto_track_stop_time", "Return after the target stops moving")):
+                if caps[cap]:
+                    spin = self._spin(track[key], 1, 300, " s")
+                    form.addRow(label, spin)
+                    self.track_get[key] = spin.value
+            if caps["auto_track_limit"]:
+                for key, label in (("left", "Left limit"), ("right", "Right limit")):
+                    spin = self._spin(track[key], -1, 2700)
+                    spin.setSpecialValueText("No limit")
+                    line = QHBoxLayout()
+                    line.addWidget(spin)
+                    if data["pan_position"] is not None:
+                        here = QPushButton("Use current position")
+                        here.clicked.connect(lambda _=False, s=spin: self._use_position(s))
+                        line.addWidget(here)
+                    line.addStretch(1)
+                    form.addRow(label, line)
+                    self.track_get[key] = spin.value
+        if caps["ptz_guard"]:
+            self.sp_guard = self._spin(data["guard_time"], 10, 300, " s")
+            form.addRow("Return to home position after", self.sp_guard)
+            hint = QLabel("Turn this on, and set the home position, in the controls panel of Live View.")
+            hint.setStyleSheet(f"color:{theme.MUTED};")
+            hint.setWordWrap(True)
+            form.addRow(hint)
+        if form.rowCount():
+            tabs.addTab(page, "Tracking")
+
+    def _use_position(self, spin: QSpinBox) -> None:
+        def got(position: Optional[int]) -> None:
+            if position is not None:
+                spin.setValue(int(position))
+
+        self.manager.run(self.dev_id, lambda s: s.pan_position(self.ch), on_done=got)
+
+    def _reboot(self) -> None:
+        text = "Restart this camera? It stops recording for a minute or two."
+        if QMessageBox.question(self, "Restart camera", text) != QMessageBox.StandardButton.Yes:
+            return
+        self.manager.run(self.dev_id, lambda s: s.reboot(self.ch), label="Camera is restarting")
+        self.reject()
 
     def _snap(self, data: Optional[bytes]) -> None:
         if data and self.zone is not None:
@@ -284,6 +361,12 @@ class CameraSettingsDialog(QDialog):
         ai = {t: s.value() for t, s in self.ai_sliders.items() if s.value() != d["ai_sensitivity"].get(t)}
         if ai:
             out["ai_sensitivity"] = ai
+        track = {k: get() for k, get in self.track_get.items()}
+        track = {k: v for k, v in track.items() if v is not None and v != d["track"][k]}
+        if track:
+            out["track"] = track
+        if self.sp_guard is not None and self.sp_guard.value() != d["guard_time"]:
+            out["guard_time"] = self.sp_guard.value()
         if self.zone is not None and self.zone.changed:
             out["zone"] = {"cols": self.zone.cols, "rows": self.zone.rows, "table": self.zone.table()}
         return out

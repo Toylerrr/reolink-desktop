@@ -35,7 +35,16 @@ CAPABILITIES = [
     "ptz_patrol",
     "battery",
     "autotrack_stream",
+    "auto_track",
+    "ptz_guard",
+    "privacy_mask",
 ]
+
+# Smart detection rules (drawn in the Reolink app), as named by reolink_aio.
+SMART_TYPES = ("crossline", "intrusion", "loitering", "legacy", "loss")
+# AI tracking methods, reolink_aio TrackMethodEnum
+TRACK_METHODS = {2: "Digital zoom only", 3: "Digital zoom first", 4: "Pan and tilt first"}
+WIDE, TELE = 0, 1  # sub channels of a dual-lens camera
 
 # A dual-lens camera (e.g. TrackMix on an NVR) is shown as two channels. The tracking lens gets a
 # virtual channel number LENS_OFFSET + channel; its streams are the "autotrack_*" streams of the real channel.
@@ -129,6 +138,25 @@ class CameraService:
     async def summary(self) -> dict:
         return self._device_summary()
 
+    # ---- dual-lens cameras --------------------------------------------------
+    def _lenses_with(self, ch: int, cap: str) -> list[int]:
+        """The lenses (sub channels) that have a feature, when it is not listed for the camera as a whole."""
+        subs = _m(self.host, "sub_channels", ch, default=None) or ()
+        return sorted(s for s in subs if s is not None and _m(self.host, "supported", ch, cap, s, default=False))
+
+    def _has(self, ch: int, cap: str) -> bool:
+        return bool(_m(self.host, "supported", ch, cap, default=False)) or bool(self._lenses_with(ch, cap))
+
+    def _lens_args(self, ch: int, cap: str, virtual: int | None = None) -> dict:
+        """The sub_channel argument for a feature: none for the whole camera, else the lens that has it."""
+        if _m(self.host, "supported", ch, cap, default=False):
+            return {}
+        lenses = self._lenses_with(ch, cap)
+        if not lenses:
+            return {}
+        wanted = TELE if virtual is not None and virtual >= LENS_OFFSET else WIDE
+        return {"sub_channel": wanted if wanted in lenses else lenses[0]}
+
     async def disconnect(self) -> None:
         if self.host is None:
             return
@@ -151,8 +179,12 @@ class CameraService:
         for ch in h.channels:
             info = self._channel_summary(ch)
             if info["caps"].get("autotrack_stream"):
-                wide = dict(info, name=f"{info['name']} (Wide)", lens="wide", base=ch)
-                tele = dict(info, channel=ch + LENS_OFFSET, name=f"{info['name']} (Tracking)", lens="tracking", base=ch)
+                own = len(self._lenses_with(ch, "motion_detection")) > 1
+                wide = dict(info, name=f"{info['name']} (Wide)", lens="wide", base=ch, own_events=own)
+                tele = dict(info, channel=ch + LENS_OFFSET, name=f"{info['name']} (Tracking)", lens="tracking", base=ch, own_events=own)
+                if own:
+                    wide["state"] = self._lens_state(ch, WIDE, info["state"])
+                    tele["state"] = self._lens_state(ch, TELE, info["state"])
                 channels.extend([wide, tele])
             else:
                 channels.append(dict(info, base=ch))
@@ -171,7 +203,10 @@ class CameraService:
 
     def _channel_summary(self, ch: int) -> dict:
         h = self.host
-        caps = {c: bool(_m(h, "supported", ch, c, default=False)) for c in CAPABILITIES}
+        caps = {c: self._has(ch, c) for c in CAPABILITIES}
+        ai_types = list(_m(h, "ai_supported_types", ch, default=[]) or [])
+        if self._has(ch, "visitor") and "visitor" not in ai_types:
+            ai_types.append("visitor")
         info: dict[str, Any] = {
             "channel": ch,
             "name": _m(h, "camera_name", ch, default=f"Channel {ch}"),
@@ -181,9 +216,9 @@ class CameraService:
             "online": _m(h, "camera_online", ch, default=True),
             "wifi": bool(_m(h, "wifi_connection", ch, default=False)),
             "caps": caps,
-            "ai_types": _m(h, "ai_supported_types", ch, default=[]) or [],
-            "presets": list((_m(h, "ptz_presets", ch, default={}) or {}).keys()),
-            "patrols": list((_m(h, "ptz_patrols", ch, default={}) or {}).keys()),
+            "ai_types": ai_types,
+            "presets": list((_safe(lambda: h.ptz_presets(ch, **self._lens_args(ch, "ptz_presets")), default={}) or {}).keys()),
+            "patrols": list((_safe(lambda: h.ptz_patrols(ch, **self._lens_args(ch, "ptz_patrol")), default={}) or {}).keys()),
         }
         info["state"] = self._channel_state(ch, caps, info["ai_types"])
         if caps["zoom"]:
@@ -195,8 +230,13 @@ class CameraService:
         h = self.host
         state: dict[str, Any] = {
             "motion": bool(_m(h, "motion_detected", ch, default=False)),
-            "ai": {t: bool(_safe(lambda t=t: h.ai_detected(object_type=t, channel=ch), default=False)) for t in ai_types},
+            "ai": {t: self._ai_state(ch, t) for t in ai_types},
+            "smart": self._smart_state(ch),
         }
+        if caps.get("auto_track"):
+            state["auto_track"] = _m(h, "auto_track_enabled", ch)
+        if caps.get("ptz_guard"):
+            state["guard"] = _safe(lambda: h.ptz_guard_enabled(ch, **self._lens_args(ch, "ptz_guard")))
         if caps.get("ir_lights"):
             state["ir"] = _m(h, "ir_enabled", ch)
         if caps.get("floodLight"):
@@ -211,6 +251,41 @@ class CameraService:
         if caps.get("battery"):
             state["battery"] = _m(h, "battery_percentage", ch)
         return state
+
+    def _ai_state(self, ch: int, kind: str, **lens) -> bool:
+        if kind == "visitor":
+            return bool(_m(self.host, "visitor_detected", ch, default=False))
+        return bool(_safe(lambda: self.host.ai_detected(object_type=kind, channel=ch, **lens), default=False))
+
+    def _smart_state(self, ch: int, lens: int | None = None) -> dict[str, dict]:
+        """Smart detection zones as {"crossline:0": {"on": bool, "name": str}}; lens=None combines all lenses."""
+        if hasattr(self.host, "demo_smart"):
+            return self.host.demo_smart(ch)
+        bc = getattr(self.host, "baichuan", None)
+        if bc is None:
+            return {}
+        subs = [lens] if lens is not None else (_m(self.host, "sub_channels", ch, default=None) or [None])
+        out: dict[str, dict] = {}
+        for kind in _m(bc, "smart_type_list", ch, default=[]):
+            if kind not in SMART_TYPES:
+                continue
+            for zone in _m(bc, "smart_location_list", ch, kind, default=[]):
+                targets = {"state", *_m(bc, "smart_ai_type_list", ch, kind, zone, default=[])}
+                on = any(_m(bc, "smart_ai_state", ch, kind, zone, t, sub, default=False) for t in targets for sub in subs)
+                out[f"{kind}:{zone}"] = {"on": on, "name": _m(bc, "smart_ai_name", ch, kind, zone, default="") or ""}
+        return out
+
+    def _lens_state(self, ch: int, lens: int, state: dict) -> dict:
+        """The camera's state with only the motion and detections that this lens reported."""
+        h = self.host
+        ai = {}
+        for kind, on in state["ai"].items():
+            if self._lenses_with(ch, f"ai_{kind}"):
+                on = _m(h, "supported", ch, f"ai_{kind}", lens, default=False) and self._ai_state(ch, kind, sub_channel=lens)
+            elif lens != WIDE:
+                on = False  # known only for the camera as a whole, so show it once
+            ai[kind] = bool(on)
+        return dict(state, motion=bool(_m(h, "motion_detected", ch, lens, default=False)), ai=ai, smart=self._smart_state(ch, lens))
 
     async def refresh(self, full: bool = False) -> dict:
         """Poll motion/AI state; with full=True also refresh all settings."""
@@ -282,20 +357,101 @@ class CameraService:
         await self.host.set_siren(ch, True, seconds)
 
     async def ptz(self, ch: int, command: str, speed: int | None = None) -> None:
-        ch, _ = split_channel(ch)
-        await self.host.set_ptz_command(ch, command=command, speed=speed)
+        real, _ = split_channel(ch)
+        cap = "pan_tilt" if self._has(real, "pan_tilt") else "zoom_basic"
+        await self.host.set_ptz_command(real, command=command, speed=speed, **self._lens_args(real, cap, ch))
 
     async def ptz_preset(self, ch: int, preset: str) -> None:
-        ch, _ = split_channel(ch)
-        await self.host.set_ptz_command(ch, preset=preset)
+        real, _ = split_channel(ch)
+        await self.host.set_ptz_command(real, preset=preset, **self._lens_args(real, "ptz_presets"))
 
     async def ptz_patrol(self, ch: int, on: bool) -> None:
+        real, _ = split_channel(ch)
+        await self.host.ctrl_ptz_patrol(real, on, **self._lens_args(real, "ptz_patrol"))
+
+    async def set_auto_track(self, ch: int, on: bool) -> None:
         ch, _ = split_channel(ch)
-        await self.host.ctrl_ptz_patrol(ch, on)
+        await self.host.set_auto_tracking(ch, enable=on)
+
+    def _guard_has_position(self, ch: int) -> bool:
+        if hasattr(self.host, "demo_guard_pos"):
+            return self.host.demo_guard_pos(ch)
+        lens = self._lens_args(ch, "ptz_guard").get("sub_channel")
+        return self.host._ptz_guard_settings.get(ch, {}).get(lens, {}).get("bexistPos") == 1
+
+    async def set_guard(self, ch: int, on: bool) -> None:
+        """Return to the home position by itself. The current position becomes home if none was saved yet."""
+        ch, _ = split_channel(ch)
+        command = "setPos" if on and not self._guard_has_position(ch) else None
+        await self.host.set_ptz_guard(ch, command=command, enable=on, **self._lens_args(ch, "ptz_guard"))
+
+    async def guard_save(self, ch: int) -> None:
+        ch, _ = split_channel(ch)
+        await self.host.set_ptz_guard(ch, command="setPos", **self._lens_args(ch, "ptz_guard"))
+
+    async def guard_go(self, ch: int) -> None:
+        ch, _ = split_channel(ch)
+        await self.host.set_ptz_guard(ch, command="toPos", **self._lens_args(ch, "ptz_guard"))
 
     async def set_zoom(self, ch: int, value: int) -> None:
         ch, _ = split_channel(ch)
         await self.host.set_zoom(ch, value)
+
+    # ---- device health ----------------------------------------------------
+    async def health(self) -> dict:
+        h = self.host
+        if _m(h, "supported", None, "hdd", default=False):
+            try:
+                await h.get_state("GetHddInfo")
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("Could not refresh disk info: %s", exc)
+        info = _safe(lambda: h.hdd_info, default=[]) or []
+        disks = [
+            {
+                "type": _m(h, "hdd_type", i, default=""),
+                "used": _m(h, "hdd_storage", i),
+                "ok": bool(_m(h, "hdd_available", i, default=False)),
+                "capacity_mb": disk.get("capacity") or 0,
+            }
+            for i, disk in enumerate(info)
+        ]
+        return {"disks": disks, "can_reboot": bool(_m(h, "supported", None, "reboot", default=False))}
+
+    async def reboot(self, ch: int | None = None) -> None:
+        if ch is not None:
+            ch, _ = split_channel(ch)
+        await self.host.reboot(ch)
+
+    async def check_firmware(self) -> list[dict]:
+        """Ask the device and reolink.com for new firmware. Returns only what has an update."""
+        h = self.host
+        found = await h.check_new_firmware()
+        out = []
+        for ch, new in found.items():
+            if not new:
+                continue
+            if isinstance(new, str):  # the device knows of an update, but not which files belong to it
+                version, notes, files = new, "", False
+            else:
+                version, notes, files = new.version_string, new.release_notes, bool(new.download_url)
+            online = ch is None and _safe(lambda: h._new_online_firmware == 1, default=False)
+            out.append(
+                {
+                    "channel": ch,
+                    "name": _m(h, "camera_name", ch, default="") or "This device",
+                    "current": _m(h, "camera_sw_version", ch, default=""),
+                    "version": version,
+                    "notes": notes,
+                    "can_install": bool(_m(h, "supported", ch, "update", default=False)) and (files or online),
+                }
+            )
+        return out
+
+    async def install_firmware(self, ch: int | None) -> None:
+        await self.host.update_firmware(ch)
+
+    async def firmware_progress(self, ch: int | None) -> int:
+        return _m(self.host, "sw_upload_progress", ch, default=0)
 
     # ---- playback ---------------------------------------------------------
     async def recording_days(self, ch: int, year: int, month: int, stream: str = "sub") -> list[dt.date]:
@@ -411,13 +567,17 @@ class CameraService:
     SETTING_CAPS = [
         "isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "HDR",
         "md_sensitivity", "ai_sensitivity", "post_rec_time", "recording", "ir_lights", "floodLight", "status_led",
-        "privacy_mask",
+        "privacy_mask", "auto_track", "auto_track_method", "auto_track_disappear_time", "auto_track_stop_time",
+        "auto_track_limit", "ptz_guard",
     ]
 
     async def get_settings(self, ch: int) -> dict:
         ch, _ = split_channel(ch)
         h = self.host
-        caps = {c: bool(_m(h, "supported", ch, c, default=False)) for c in self.SETTING_CAPS}
+        caps = {c: self._has(ch, c) for c in self.SETTING_CAPS}
+        methods = _safe(lambda: h._auto_track_range[ch]["aiTrack"], default=[]) or []
+        guard = self._lens_args(ch, "ptz_guard")
+        position = self._lens_args(ch, "ptz_pan_position")
         ai_types = _m(h, "ai_supported_types", ch, default=[]) or []
         md = getattr(h, "_md_alarm_settings", {}).get(ch, {}) if not hasattr(h, "demo_md") else h.demo_md
         scope = md.get("scope") if isinstance(md, dict) else None
@@ -440,11 +600,32 @@ class CameraService:
             "recording": _m(h, "recording_enabled", ch),
             "ir": _m(h, "ir_enabled", ch),
             "status_led": _m(h, "status_led_enabled", ch),
-            "privacy_mask": _m(h, "privacy_mask_enabled", ch),
+            "privacy_mask": _safe(lambda: h.privacy_mask_enabled(ch, **self._lens_args(ch, "privacy_mask"))),
+            "can_reboot": bool(_m(h, "supported", ch, "reboot", default=False)),
+            "track": {
+                "enable": _m(h, "auto_track_enabled", ch),
+                "method": _m(h, "auto_track_method", ch),
+                "disappear_time": _m(h, "auto_track_disappear_time", ch),
+                "stop_time": _m(h, "auto_track_stop_time", ch),
+                "left": _m(h, "auto_track_limit_left", ch),
+                "right": _m(h, "auto_track_limit_right", ch),
+            },
+            "track_methods": {v: TRACK_METHODS[v] for v in methods if v in TRACK_METHODS} if isinstance(methods, list) else {},
+            "pan_position": _safe(lambda: h.ptz_pan_position(ch, **position)),
+            "guard_time": _safe(lambda: h.ptz_guard_time(ch, **guard)),
             "floodlight_mode": _m(h, "whiteled_mode", ch),
             "floodlight_modes": _m(h, "whiteled_mode_list", ch, default=[]) or [],
             "zone": dict(scope) if isinstance(scope, dict) and scope.get("table") else None,
         }
+
+    async def pan_position(self, ch: int) -> Optional[int]:
+        """Where the camera points right now; the regular refresh can be half a minute behind."""
+        ch, _ = split_channel(ch)
+        lens = self._lens_args(ch, "ptz_pan_position")
+        bc = getattr(self.host, "baichuan", None)
+        if bc is not None:
+            await bc.get_ptz_position(ch, **lens)
+        return self.host.ptz_pan_position(ch, **lens)
 
     async def apply_settings(self, ch: int, changes: dict) -> list[str]:
         """Apply changed settings one by one; returns the names of settings that failed."""
@@ -480,9 +661,18 @@ class CameraService:
         if "status_led" in changes:
             await attempt("status LED", h.set_status_led(ch, changes["status_led"]))
         if "privacy_mask" in changes:
-            await attempt("privacy mask", h.set_privacy_mask(ch, changes["privacy_mask"]))
+            await attempt("privacy mask", h.set_privacy_mask(ch, changes["privacy_mask"], **self._lens_args(ch, "privacy_mask")))
         if "floodlight_mode" in changes:
             await attempt("floodlight mode", h.set_whiteled(ch, mode=changes["floodlight_mode"]))
+        track = changes.get("track", {})
+        main = {k: track[k] for k in ("enable", "method", "disappear_time", "stop_time") if k in track}
+        if main:
+            await attempt("auto-tracking", h.set_auto_tracking(ch, **main))
+        limits = {k: track[k] for k in ("left", "right") if k in track}
+        if limits:
+            await attempt("tracking limits", h.set_auto_track_limit(ch, **limits))
+        if "guard_time" in changes:
+            await attempt("home position delay", h.set_ptz_guard(ch, time=changes["guard_time"], **self._lens_args(ch, "ptz_guard")))
         if "zone" in changes:
             await attempt("motion zone", self._set_zone(ch, changes["zone"]))
         try:

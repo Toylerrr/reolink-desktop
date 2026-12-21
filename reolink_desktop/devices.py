@@ -15,6 +15,9 @@ _LOG = logging.getLogger(__name__)
 
 POLL_MS = 3000
 FULL_REFRESH_EVERY = 10  # polls
+RESTART_WAIT_MS = 60_000  # how long a device needs before it answers again after a restart
+RETRY_MS = 20_000
+RESTART_RETRIES = 12
 
 
 @dataclass
@@ -26,6 +29,7 @@ class Device:
     summary: dict = field(default_factory=dict)
     polling: bool = False
     poll_count: int = 0
+    retries: int = 0  # connection attempts left after a restart
 
     @property
     def channels(self) -> list[dict]:
@@ -121,6 +125,7 @@ class DeviceManager(QObject):
                 return
             dev.summary = summary
             dev.status = "connected"
+            dev.retries = 0
             self.device_updated.emit(dev_id)
             self.message.emit(f"Connected to {dev.title}", False)
 
@@ -128,16 +133,39 @@ class DeviceManager(QObject):
             if dev.service is not service:
                 return
             dev.status, dev.error = "error", _describe(exc)
+            if dev.retries > 0:
+                dev.retries -= 1
+                dev.error = "Waiting for the device to come back…"
+                self.device_updated.emit(dev_id)
+                QTimer.singleShot(RETRY_MS, lambda: self._retry(dev, service))
+                return
             self.device_updated.emit(dev_id)
             self.message.emit(f"{dev.cfg.label}: {dev.error}", True)
 
         self.bridge.submit(service.connect(), ok, fail)
+
+    def _retry(self, dev: Device, service: CameraService) -> None:
+        # nothing to do if the user reconnected, edited or removed the device in the meantime
+        if self.devices.get(dev.cfg.id) is dev and dev.service is service and dev.status == "error":
+            self.connect_device(dev.cfg.id)
+
+    def reconnect_after_restart(self, dev_id: str) -> None:
+        """Disconnect now, and connect again once the device has had time to start up."""
+        dev = self.devices.get(dev_id)
+        if dev is None:
+            return
+        self._logout(dev)
+        dev.status, dev.error = "error", "Restarting…"
+        dev.retries = RESTART_RETRIES
+        self.device_updated.emit(dev_id)
+        QTimer.singleShot(RESTART_WAIT_MS, lambda: self._retry(dev, None))
 
     def disconnect_device(self, dev_id: str) -> None:
         dev = self.devices.get(dev_id)
         if dev:
             self._logout(dev)
             dev.status = "disconnected"
+            dev.retries = 0
             self.device_updated.emit(dev_id)
 
     def _logout(self, dev: Device) -> None:

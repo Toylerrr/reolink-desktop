@@ -192,7 +192,8 @@ class DeviceCard(QFrame):
             r = self.rows.get(info["channel"])
             if r:
                 st = info.get("state", {})
-                r.set_motion(bool(st.get("motion") or any(st.get("ai", {}).values())))
+                r.set_motion(bool(st.get("motion") or any(st.get("ai", {}).values())
+                                  or any(z["on"] for z in st.get("smart", {}).values())))
 
 
 class Sidebar(QWidget):

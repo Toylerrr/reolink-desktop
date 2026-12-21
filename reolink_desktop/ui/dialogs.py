@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -12,15 +12,17 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from reolink_desktop.config import DeviceConfig
-from reolink_desktop.devices import Device
+from reolink_desktop.devices import Device, DeviceManager
 from reolink_desktop.ui import theme
 
 
@@ -124,10 +126,14 @@ class DeviceDialog(QDialog):
 
 
 class DeviceInfoDialog(QDialog):
-    def __init__(self, dev: Device, parent=None) -> None:
+    def __init__(self, manager: DeviceManager, dev: Device, parent=None) -> None:
         super().__init__(parent)
+        self.manager = manager
+        self.dev = dev
+        self._installing = False
+        self._progress_channel: Optional[int] = None
         self.setWindowTitle(f"{dev.title} – device info")
-        self.resize(640, 460)
+        self.resize(680, 560)
         s = dev.summary
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 16)
@@ -149,7 +155,32 @@ class DeviceInfoDialog(QDialog):
             lbl = QLabel(str(v) if v not in (None, "") else "—")
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             form.addRow(f"{k}:", lbl)
+        self.lbl_disks = QLabel("—")
+        form.addRow("Storage:", self.lbl_disks)
         lay.addLayout(form)
+
+        actions = QHBoxLayout()
+        self.btn_firmware = QPushButton("Check for firmware updates")
+        self.btn_firmware.clicked.connect(self._check_firmware)
+        self.btn_reboot = QPushButton("Restart device…")
+        self.btn_reboot.clicked.connect(self._reboot)
+        self.btn_firmware.setEnabled(dev.status == "connected")
+        self.btn_reboot.setEnabled(False)
+        actions.addWidget(self.btn_firmware)
+        actions.addWidget(self.btn_reboot)
+        actions.addStretch(1)
+        lay.addLayout(actions)
+        self.lbl_firmware = QLabel()
+        self.lbl_firmware.setWordWrap(True)
+        self.lbl_firmware.setStyleSheet(f"color:{theme.MUTED};")
+        self.lbl_firmware.hide()
+        lay.addWidget(self.lbl_firmware)
+        self.updates = QVBoxLayout()
+        lay.addLayout(self.updates)
+        self._progress_timer = QTimer(self, interval=2000)
+        self._progress_timer.timeout.connect(self._poll_progress)
+        if dev.status == "connected":
+            manager.run(dev.cfg.id, lambda s: s.health(), on_done=self._show_health)
         chans = dev.channels
         if chans:
             table = QTableWidget(len(chans), 5)
@@ -163,6 +194,120 @@ class DeviceInfoDialog(QDialog):
                 for col, val in enumerate([c.get("base", c["channel"]) + 1, c["name"], c.get("model"), c.get("firmware"), "Yes" if c.get("online", True) else "No"]):
                     table.setItem(r, col, QTableWidgetItem(str(val or "—")))
             lay.addWidget(table, 1)
-        close = QPushButton("Close")
-        close.clicked.connect(self.accept)
-        lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        self.btn_close = QPushButton("Close")
+        self.btn_close.clicked.connect(self.accept)
+        lay.addWidget(self.btn_close, alignment=Qt.AlignmentFlag.AlignRight)
+
+    # ---- health ----------------------------------------------------------------
+    def _show_health(self, health: dict) -> None:
+        self.btn_reboot.setEnabled(health["can_reboot"])
+        lines = []
+        for i, d in enumerate(health["disks"], 1):
+            size = f", {d['capacity_mb'] / 1024 / 1024:.1f} TB" if d["capacity_mb"] >= 1024 * 1024 else f", {d['capacity_mb'] / 1024:.0f} GB"
+            state = f"{d['used']:.0f}% full" if d["ok"] else "not available, check or format it"
+            lines.append(f"{d['type']} {i}{size if d['capacity_mb'] else ''}: {state}")
+        self.lbl_disks.setText("\n".join(lines) or "No disk or SD card reported")
+        if any(not d["ok"] for d in health["disks"]):
+            self.lbl_disks.setStyleSheet(f"color:{theme.DANGER};")
+
+    def _reboot(self) -> None:
+        text = f"Restart {self.dev.title}? Live view, recording and alerts stop for a minute or two. The app reconnects by itself."
+        if QMessageBox.question(self, "Restart device", text) != QMessageBox.StandardButton.Yes:
+            return
+        dev_id, manager = self.dev.cfg.id, self.manager
+        manager.run(dev_id, lambda s: s.reboot(), on_done=lambda _: manager.reconnect_after_restart(dev_id), label="Device is restarting")
+        self.accept()
+
+    # ---- firmware ----------------------------------------------------------------
+    def _say(self, text: str, error: bool = False) -> None:
+        self.lbl_firmware.setStyleSheet(f"color:{theme.DANGER if error else theme.MUTED};")
+        self.lbl_firmware.setText(text)
+        self.lbl_firmware.show()
+
+    def _check_firmware(self) -> None:
+        self._clear_updates()
+        self.btn_firmware.setEnabled(False)
+        self._say("Checking reolink.com…")
+
+        def done(found: list[dict]) -> None:
+            self.btn_firmware.setEnabled(True)
+            self._say(f"{len(found)} update{'s' if len(found) != 1 else ''} available" if found else "No newer firmware found.")
+            for item in found:
+                self._add_update(item)
+
+        def fail(exc: BaseException) -> None:
+            self.btn_firmware.setEnabled(True)
+            self._say(f"Could not check for updates: {exc}", True)
+
+        self.manager.run(self.dev.cfg.id, lambda s: s.check_firmware(), on_done=done, on_error=fail)
+
+    def _clear_updates(self) -> None:
+        while self.updates.count():
+            w = self.updates.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+
+    def _add_update(self, item: dict) -> None:
+        box = QWidget()
+        line = QHBoxLayout(box)
+        line.setContentsMargins(0, 0, 0, 0)
+        text = QLabel(f"{item['name']}: {item['version']} (now {item['current'] or 'unknown'})")
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        line.addWidget(text, 1)
+        if item["can_install"]:
+            b = QPushButton("Install…")
+            b.clicked.connect(lambda: self._install(item))
+            line.addWidget(b)
+        else:
+            line.addWidget(QLabel("Install it from the Reolink app"))
+        self.updates.addWidget(box)
+
+    def _install(self, item: dict) -> None:
+        box = QMessageBox(QMessageBox.Icon.Warning, "Install firmware", f"Install {item['version']} on {item['name']}?", parent=self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText("This takes several minutes and restarts the device. Don't turn off its power or close this app until it has finished.")
+        if item["notes"]:
+            box.setDetailedText(str(item["notes"]))
+        install = box.addButton("Install", QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        if box.clickedButton() is not install:
+            return
+        dev_id, ch, manager = self.dev.cfg.id, item["channel"], self.manager
+
+        def finish() -> None:
+            self._installing = False
+            self._progress_timer.stop()
+            self.btn_close.setEnabled(True)
+
+        def done(_) -> None:
+            finish()
+            self._say(f"{item['name']} is now on the new firmware.")
+            manager.disconnect_device(dev_id)
+            manager.connect_device(dev_id)
+
+        def fail(exc: BaseException) -> None:
+            finish()
+            self.btn_firmware.setEnabled(True)
+            self._say(f"The update did not finish: {exc}", True)
+
+        if manager.run(dev_id, lambda s: s.install_firmware(ch), on_done=done, on_error=fail):
+            self._installing = True
+            self._progress_channel = ch
+            self._clear_updates()
+            for b in (self.btn_firmware, self.btn_reboot, self.btn_close):
+                b.setEnabled(False)
+            self._say(f"Updating {item['name']}…")
+            self._progress_timer.start()
+
+    def _poll_progress(self) -> None:
+        def show(percent: int) -> None:
+            if self._installing:
+                self._say(f"Updating… {percent}%. Keep the device powered on.")
+
+        ch = self._progress_channel
+        self.manager.run(self.dev.cfg.id, lambda s: s.firmware_progress(ch), on_done=show)
+
+    def reject(self) -> None:
+        if not self._installing:  # Esc and the window's close button
+            super().reject()
