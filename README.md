@@ -24,7 +24,7 @@ It is not affiliated with Reolink.
 - **Dual-lens cameras** (TrackMix on an NVR) show up as two channels, "(Wide)" and "(Tracking)". Put both in the grid,
   or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (Person, Vehicle, Animal…),
-  a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day), play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+  a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
 - **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
   the last grid is restored at start-up. The tour button cycles through pages, or through cameras one by one
   (right-click it to set the interval).
