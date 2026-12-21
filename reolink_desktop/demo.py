@@ -64,8 +64,8 @@ class DemoHost:
     def ai_supported_types(self, ch):
         return ["people", "vehicle", "dog_cat"]
 
-    def ai_detected(self, ch, t):
-        return self._motion[ch] and t == "people"
+    def ai_detected(self, object_type, channel):
+        return self._motion[channel] and object_type == "people"
 
     def motion_detected(self, ch):
         return self._motion[ch]
