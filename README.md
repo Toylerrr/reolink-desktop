@@ -8,6 +8,8 @@ It is not affiliated with Reolink.
 
 ![Playback with the full-day timeline](docs/playback.png)
 
+![Event feed with filters](docs/events.png)
+
 <sub>Screenshots use the built-in demo device (`--demo`).</sub>
 
 ## Features
@@ -27,6 +29,11 @@ It is not affiliated with Reolink.
   If the camera reports motion and detections per lens, each lens shows and alerts for its own.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (Person, Vehicle, Animal…),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+- **Events:** everything your cameras detected on a day in one feed, newest first, with a picture of each. Click one to play
+  it from a few seconds before. Choose which events and which cameras to show on the right (remembered between runs);
+  events that are only motion are hidden until you switch them on. Click a camera on the left to see just that one, and
+  again to see all. Today's feed looks for new events every minute while it is open. If the device can't say when
+  something was detected inside a long recording, the feed shows the whole recording's time instead.
 - **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
   the last grid is restored at start-up. The tour button cycles through pages, or through cameras one by one
   (right-click it to set the interval).
@@ -136,7 +143,7 @@ reolink_desktop/
   updater.py               checks GitHub releases, downloads and installs updates
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
-  ui/                      theme, icons, sidebar, live view, controls panel, playback, dialogs
+  ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs
 ```
 
 Settings files are saved safely (written to a temporary file, then swapped in), so a crash or power cut can't leave
