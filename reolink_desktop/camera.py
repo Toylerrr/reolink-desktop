@@ -49,6 +49,26 @@ def split_channel(ch: int) -> tuple[int, str]:
     return ch, ""
 
 
+def trigger_names(vod_file: Any) -> list[str]:
+    try:
+        trig = vod_file.triggers
+        return [t.name.replace("_", " ").title() for t in type(trig) if t in trig and t.value]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def attach_events(clips: list[dict], events: list[dict]) -> None:
+    """Add each event to the clips it overlaps, cut to the clip's start and end."""
+    for clip in clips:
+        tz = clip["start"].tzinfo
+        for ev in events:
+            # both are the camera's local time, but events come without a time zone
+            start = max(clip["start"], ev["start"].replace(tzinfo=tz))
+            end = min(clip["end"], ev["end"].replace(tzinfo=tz))
+            if start < end:
+                clip["events"].append({"start": start, "end": end, "triggers": ev["triggers"]})
+
+
 def _m(obj: Any, name: str, *args, default=None):
     """Call obj.name(*args), returning default if missing or failing."""
     fn = getattr(obj, name, None)
@@ -298,10 +318,6 @@ class CameraService:
         _, files = await self.host.request_vod_files(ch, start, end, stream=stream)
         out = []
         for f in files:
-            try:
-                triggers = [t.name.replace("_", " ").title() for t in type(f.triggers) if t in f.triggers and t.value]
-            except Exception:  # noqa: BLE001
-                triggers = []
             out.append(
                 {
                     "file_name": f.file_name,
@@ -310,12 +326,31 @@ class CameraService:
                     "start_id": f.start_time_id,
                     "end_id": f.end_time_id,
                     "size": _safe(lambda: f.size, default=0),
-                    "triggers": triggers,
+                    "triggers": trigger_names(f),
+                    "events": [],
                     "stream": stream,
                 }
             )
+        attach_events(out, await self._event_times(ch, start, end, stream))
         out.sort(key=lambda r: r["start"], reverse=True)
         return out
+
+    async def _event_times(self, ch: int, start: dt.datetime, end: dt.datetime, stream: str) -> list[dict]:
+        """When each detection happened, or [] if the device can't tell.
+
+        A recording's own triggers cover the whole file, which is an hour or so with continuous recording.
+        """
+        baichuan = getattr(self.host, "baichuan", None)
+        if baichuan is None or not _m(self.host, "supported", None, "replay_trigger", default=False):
+            return []
+        try:
+            _, by_trigger = await baichuan.search_vod_type(ch, start, end, stream)
+            # an event with several triggers is listed once under each of them
+            found = {id(f): f for files in by_trigger.values() for f in files}
+            return [{"start": f.start_time, "end": f.end_time, "triggers": trigger_names(f)} for f in found.values()]
+        except Exception as err:  # noqa: BLE001
+            _LOG.debug("Could not get event times: %s", err)
+            return []
 
     def _baichuan_ok(self) -> bool:
         return getattr(self.host, "baichuan", None) is not None and find_ffmpeg() is not None

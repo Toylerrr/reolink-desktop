@@ -14,7 +14,9 @@ DAY = 86400.0
 MIN_SPAN = 120.0  # most zoomed in: 2 minutes across the widget
 TICK_STEPS = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800]
 
-# Event colours, most important first (a clip is drawn in the colour of its most important trigger).
+LONG_CLIP = 600.0  # a clip longer than this is continuous recording, not a single event
+
+# Event colours, most important first (an event is drawn in the colour of its most important trigger).
 EVENT_COLORS = [
     ("Person", "#ff8a3d"),
     ("Vehicle", "#b07cff"),
@@ -24,6 +26,8 @@ EVENT_COLORS = [
     ("Motion", "#35c46a"),
 ]
 RECORD_COLOR = "#3d6fb6"
+# Drawing order: plain recordings at the bottom, the most important events on top.
+LAYERS = [RECORD_COLOR, *dict.fromkeys(color for _, color in reversed(EVENT_COLORS))]
 
 
 def clip_color(triggers: list[str]) -> str:
@@ -45,7 +49,7 @@ class DayTimeline(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.day: Optional[dt.date] = None
         self.tz: Optional[dt.tzinfo] = None
-        self.spans: list[tuple[float, float, str]] = []  # (start s, end s, colour)
+        self.spans: list[tuple[float, float, str, bool]] = []  # (start s, end s, colour, thin)
         self.position: Optional[float] = None  # seconds of day
         self.view_start = 0.0
         self.view_span = DAY
@@ -79,13 +83,28 @@ class DayTimeline(QWidget):
         if clips:
             self.tz = clips[0]["start"].tzinfo
         spans = []
-        for c in clips:
-            s = max(0.0, self.to_seconds(c["start"]))
-            e = min(DAY, self.to_seconds(c["end"]))
+
+        def add(item: dict, color: str, thin: bool = False) -> None:
+            s = max(0.0, self.to_seconds(item["start"]))
+            e = min(DAY, self.to_seconds(item["end"]))
             if e > s:
-                spans.append((s, e, clip_color(c["triggers"])))
-        # draw plain recordings first so events end up on top
-        spans.sort(key=lambda t: (t[2] != RECORD_COLOR, t[0]))
+                spans.append((s, e, color, thin))
+
+        for c in clips:
+            color = clip_color(c["triggers"])
+            events = c.get("events")
+            long_clip = "Timer" in c["triggers"] or (c["end"] - c["start"]).total_seconds() > LONG_CLIP
+            if events:
+                add(c, RECORD_COLOR)
+                for ev in events:
+                    add(ev, clip_color(ev["triggers"]))
+            elif long_clip and color != RECORD_COLOR:
+                # something was detected in here, but the device doesn't say when: only underline it
+                add(c, RECORD_COLOR)
+                add(c, color, thin=True)
+            else:
+                add(c, color)
+        spans.sort(key=lambda t: (LAYERS.index(t[2]), t[0]))
         self.spans = spans
         self.update()
 
@@ -171,11 +190,12 @@ class DayTimeline(QWidget):
         p.fillRect(track, QColor(theme.PANEL_2))
 
         # recorded spans
-        for s, e, color in self.spans:
+        for s, e, color, thin in self.spans:
             if e < self.view_start or s > self.view_start + self.view_span:
                 continue
             x1, x2 = self._x_for(s), self._x_for(e)
-            p.fillRect(QRectF(x1, track.top() + 3, max(1.5, x2 - x1), track.height() - 6), QColor(color))
+            top = track.bottom() - 7 if thin else track.top() + 3
+            p.fillRect(QRectF(x1, top, max(1.5, x2 - x1), track.bottom() - 3 - top), QColor(color))
 
         # ticks + labels
         step = next((st for st in TICK_STEPS if self.view_span / st <= max(4, w / 70)), TICK_STEPS[-1])
