@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QDate, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QShortcut, QTextCharFormat
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
@@ -29,6 +29,7 @@ from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import icons, theme
 from reolink_desktop.ui.common import section_label, tool_button
 from reolink_desktop.ui.liveview import save_image
+from reolink_desktop.ui.thumbs import ClipThumbnails
 from reolink_desktop.ui.timeline import DayTimeline
 from reolink_desktop.ui.video import MediaPipe, VideoSurface
 
@@ -189,7 +190,7 @@ class PlaybackView(QWidget):
         # ---- right: calendar + clip list --------------------------------------
         side = QWidget(objectName="panel")
         side.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        side.setFixedWidth(320)
+        side.setFixedWidth(360)
         sd = QVBoxLayout(side)
         sd.setContentsMargins(14, 12, 14, 12)
         sd.setSpacing(8)
@@ -236,7 +237,7 @@ class PlaybackView(QWidget):
         head.addWidget(self.lbl_count)
         sd.addLayout(head)
         self.list = QListWidget()
-        self.list.setIconSize(QSize(16, 16))
+        self.thumbs = ClipThumbnails(manager, self.list)
         self.list.itemActivated.connect(self._item_activated)
         self.list.itemClicked.connect(self._item_activated)
         sd.addWidget(self.list, 1)
@@ -258,6 +259,10 @@ class PlaybackView(QWidget):
         self._sim.timeout.connect(self._sim_tick)
         self._sim_busy = False
         self.download_progress.connect(self._dl_progress)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.thumbs.schedule()
 
     # ---- camera / day / clip selection ---------------------------------------------
     def set_channel(self, dev_id: str, ch: int) -> None:
@@ -304,6 +309,7 @@ class PlaybackView(QWidget):
         day = dt.date(qd.year(), qd.month(), qd.day())
         stream = self.cmb_stream.currentData()
         self.list.clear()
+        self.thumbs.reset(self.slot)
         self.clips = []
         self.lbl_count.setText("Searching…")
         self.timeline.set_day(day)
@@ -338,8 +344,8 @@ class PlaybackView(QWidget):
             dur = (clip["end"] - clip["start"]).total_seconds()
             trig = ", ".join(t for t in clip["triggers"] if t != "Motion" or len(clip["triggers"]) == 1) or "Recording"
             item = QListWidgetItem(f"{clip['start']:%H:%M:%S}  –  {clip['end']:%H:%M:%S}\n{_fmt(dur)}  ·  {trig}")
-            item.setIcon(icons.icon("film"))
             item.setData(Qt.ItemDataRole.UserRole, clip)
+            self.thumbs.add(item, clip, self.cmb_filter.currentText())
             self.list.addItem(item)
             if self.current and clip["file_name"] == self.current["file_name"]:
                 item.setSelected(True)
