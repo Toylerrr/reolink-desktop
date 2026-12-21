@@ -24,8 +24,10 @@ class DemoHost:
         self.rtsp_port = 554
         self._names = {0: "Front Door", 1: "Driveway PTZ"}
         self._caps = {
-            0: {"ir_lights", "floodLight", "status_led", "siren_play", "recording", "privacy_mask"},
-            1: {"ir_lights", "pan_tilt", "zoom_basic", "ptz", "ptz_speed", "ptz_presets", "ptz_patrol", "recording", "manual_record", "autotrack_stream"},
+            0: {"ir_lights", "floodLight", "status_led", "siren_play", "recording", "privacy_mask", "visitor"},
+            1: {"ir_lights", "pan_tilt", "zoom_basic", "ptz", "ptz_speed", "ptz_presets", "ptz_patrol", "recording", "manual_record", "autotrack_stream", "auto_track", "auto_track_method",
+                "auto_track_disappear_time", "auto_track_stop_time", "auto_track_limit", "ptz_guard"},
+            None: {"hdd", "reboot", "update"},
         }
         self._state = {
             0: {"ir": True, "fl": False, "flb": 80, "led": True, "rec": True},
@@ -38,6 +40,9 @@ class DemoHost:
         for ch in (0, 1):
             self._caps[ch] |= {"isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "md_sensitivity", "ai_sensitivity", "post_rec_time"}
         self._motion = {0: False, 1: False}
+        self._visitor = False
+        self._track = {"enable": True, "method": 4, "disappear_time": 20, "stop_time": 10, "left": -1, "right": -1}
+        self._guard = {"enable": False, "pos": False, "time": 60}
 
     # properties / getters used by CameraService
     def serial(self, ch=None):
@@ -69,6 +74,80 @@ class DemoHost:
 
     def motion_detected(self, ch):
         return self._motion[ch]
+
+    def visitor_detected(self, ch):
+        return ch == 0 and self._visitor
+
+    def demo_smart(self, ch):
+        return {"crossline:0": {"on": self._motion[ch], "name": "Gate"}} if ch == 1 else {}
+
+    # auto-tracking and home position
+    _auto_track_range = {1: {"aiTrack": [0, 2, 3, 4]}}
+
+    def auto_track_enabled(self, ch):
+        return self._track["enable"]
+
+    def auto_track_method(self, ch):
+        return self._track["method"]
+
+    def auto_track_disappear_time(self, ch):
+        return self._track["disappear_time"]
+
+    def auto_track_stop_time(self, ch):
+        return self._track["stop_time"]
+
+    def auto_track_limit_left(self, ch):
+        return self._track["left"]
+
+    def auto_track_limit_right(self, ch):
+        return self._track["right"]
+
+    async def set_auto_tracking(self, ch, **changes):
+        self._track.update(changes)
+
+    async def set_auto_track_limit(self, ch, **changes):
+        self._track.update(changes)
+
+    def ptz_pan_position(self, ch):
+        return 1200
+
+    def ptz_guard_enabled(self, ch):
+        return self._guard["enable"] and self._guard["pos"]
+
+    def ptz_guard_time(self, ch):
+        return self._guard["time"]
+
+    def demo_guard_pos(self, ch):
+        return self._guard["pos"]
+
+    async def set_ptz_guard(self, ch, command=None, enable=None, time=None):
+        if command == "setPos":
+            self._guard["pos"] = True
+        if enable is not None:
+            self._guard["enable"] = enable
+        if time is not None:
+            self._guard["time"] = time
+
+    # device health
+    hdd_info = [{"capacity": 1907729, "size": 420000, "format": 1, "mount": 1, "storageType": 1}]
+
+    def hdd_type(self, i):
+        return "HDD"
+
+    def hdd_storage(self, i):
+        return 78.0
+
+    def hdd_available(self, i):
+        return True
+
+    async def get_state(self, cmd):
+        pass
+
+    async def reboot(self, ch=None):
+        pass
+
+    async def check_new_firmware(self):
+        return {None: False, 0: "v3.1.0.9999"}
 
     def ptz_presets(self, ch):
         return {"Gate": 1, "Garage": 2, "Street": 3} if ch == 1 else {}
@@ -156,6 +235,7 @@ class DemoHost:
     async def get_motion_state_all_ch(self):
         for ch in self.channels:
             self._motion[ch] = random.random() < 0.2
+        self._visitor = random.random() < 0.05
         return True
 
     async def logout(self):

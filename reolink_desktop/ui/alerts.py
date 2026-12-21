@@ -19,9 +19,15 @@ ALERT_TYPES = [
     ("dog_cat", "Animal"),
     ("visitor", "Doorbell press"),
     ("package", "Package"),
+    ("smart_crossline", "Line crossing"),
+    ("smart_intrusion", "Zone intrusion"),
+    ("smart_loitering", "Loitering"),
+    ("smart_legacy", "Item left behind"),
+    ("smart_loss", "Item taken"),
     ("motion", "Motion (any)"),
 ]
-DEFAULTS = {"enabled": True, "types": ["people", "vehicle", "dog_cat", "visitor", "package"], "cooldown": 60, "muted": [],
+SMART_ALERTS = [key for key, _ in ALERT_TYPES if key.startswith("smart_")]
+DEFAULTS = {"enabled": True, "types": ["people", "vehicle", "dog_cat", "visitor", "package", *SMART_ALERTS], "cooldown": 60, "muted": [],
             "style": "pip", "pip_seconds": 30, "when_focused": False}
 REVEAL_MAX_WAIT_MS = 4000
 PIP_DEFAULT_SIZE = (420, 270)
@@ -246,6 +252,8 @@ class Alerts(QObject):
         s = {**DEFAULTS, **prefs().get("alerts", {})}
         if s.get("style") not in dict(STYLES):
             s["style"] = "pip"
+        if not s.get("smart_added"):  # settings saved before smart alerts existed
+            s["types"] = [*s["types"], *(k for k in SMART_ALERTS if k not in s["types"])]
         return s
 
     def app_in_front(self) -> bool:
@@ -254,7 +262,7 @@ class Alerts(QObject):
 
     def update_settings(self, **changes) -> None:
         s = self.settings()
-        s.update(changes)
+        s.update(changes, smart_added=True)
         prefs().set("alerts", s)
         self.toggle_action.blockSignals(True)
         self.toggle_action.setChecked(s["enabled"])
@@ -329,11 +337,13 @@ class Alerts(QObject):
         seen_real: set[int] = set()
         for info in dev.channels:
             base = info.get("base", info["channel"])
-            if base in seen_real:
+            if base in seen_real and not info.get("own_events"):
                 continue  # the second lens of a dual-lens camera shares the same events
             seen_real.add(base)
             st = info.get("state", {})
             current = {"motion": bool(st.get("motion")), **{k: bool(v) for k, v in st.get("ai", {}).items()}}
+            zones = {f"smart_{k}": z for k, z in st.get("smart", {}).items()}  # "smart_crossline:0" and so on
+            current.update({k: bool(z["on"]) for k, z in zones.items()})
             fired = []
             for kind, on in current.items():
                 key = (dev_id, info["channel"], kind)
@@ -345,21 +355,27 @@ class Alerts(QObject):
                 continue
             if not s["when_focused"] and self.app_in_front():
                 continue
-            wanted = [k for k in fired if k in s["types"] and k != "motion"]
+            wanted = [k for k in fired if k.partition(":")[0] in s["types"] and k != "motion"]
             if not wanted and "motion" in fired and "motion" in s["types"]:
                 wanted = ["motion"]
             if not wanted:
                 continue
-            ck = (dev_id, info["channel"], "any")
+            ck = (dev_id, base, "any")  # both lenses often see the same thing, so they share the limit
             now = time.monotonic()
             if now - self._last.get(ck, -1e9) < s["cooldown"]:
                 continue
             self._last[ck] = now
             labels = dict(ALERT_TYPES)
-            what = ", ".join(labels.get(k, k).replace(" (any)", "") for k in wanted)
-            name = info["name"].replace(" (Wide)", "")
+            what = ", ".join(self._describe(k, zones, labels) for k in wanted)
+            name = info["name"] if info.get("own_events") else info["name"].replace(" (Wide)", "")
             title = f"{what} – {name}"
             self._alert((dev_id, info["channel"]), title, f"{dev.title} · {time.strftime('%H:%M:%S')}")
+
+    @staticmethod
+    def _describe(kind: str, zones: dict, labels: dict) -> str:
+        text = labels.get(kind.partition(":")[0], kind).replace(" (any)", "")
+        zone = zones.get(kind, {}).get("name")
+        return f"{text} ({zone})" if zone else text
 
     def _alert(self, target, title: str, text: str) -> None:
         s = self.settings()

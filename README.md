@@ -21,8 +21,10 @@ It is not affiliated with Reolink.
   tile switches that tile to Qt's player so you can hear it.
 - **Controls panel** (sliders button or a channel's gear): PTZ pad (hold to move), zoom, speed, presets, patrol,
   infrared, floodlight with brightness, status LED, scheduled and manual recording, siren, and motion/person/vehicle/animal indicators.
+  Cameras that support them also get auto-tracking on/off and a home position to return to after being moved.
 - **Dual-lens cameras** (TrackMix on an NVR) show up as two channels, "(Wide)" and "(Tracking)". Put both in the grid,
   or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
+  If the camera reports motion and detections per lens, each lens shows and alerts for its own.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (Person, Vehicle, Animal…),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
 - **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
@@ -30,7 +32,8 @@ It is not affiliated with Reolink.
   (right-click it to set the interval).
 - **Record from Live View:** the record button saves the selected camera's stream to `Videos/ReolinkDesktop` as MP4
   (video only, no re-encoding).
-- **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, per camera,
+- **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, plus line crossing,
+  zone intrusion, loitering and items left or taken (draw those zones in the Reolink app first), per camera,
   with a repeat limit, and each camera can be turned on or off. Choose either a small always-on-top live pop-up of the
   camera (it appears once the picture is ready; click it to open the camera) or a normal system notification. Alerts are
   skipped while the app is the window in front, unless you turn that on.
@@ -46,8 +49,10 @@ It is not affiliated with Reolink.
   elsewhere). Skip a version, or turn the check off, under the gear button. Running from source only links to the
   download page. The app folder's parent must be writable (for example not `C:\Program Files`), otherwise update by hand.
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
-  floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, and a
-  motion-zone painter on top of a live snapshot.
+  floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, a
+  motion-zone painter on top of a live snapshot, auto-tracking method, delays and pan limits, home position delay, and restart.
+- **Device health** (gear on a device, then Device info): disk or SD card status, restart, and checking for and installing firmware
+  updates for the NVR and its cameras. The check contacts reolink.com and only runs when you press the button.
 - **Two-way talk (experimental)** (microphone button in Live View): talk through the selected camera's speaker
   using your default microphone. reolink_aio has no talk support, so this speaks Reolink's port 9000 protocol
   directly, following the open-source Neolink project. It may break with firmware updates.

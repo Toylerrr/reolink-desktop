@@ -174,6 +174,23 @@ class ControlPanel(QWidget):
                 lay.addLayout(pr)
             if caps.get("ptz_patrol"):
                 self._toggle(lay, "patrol", "Patrol", lambda s, ch, on: s.ptz_patrol(ch, on))
+            if caps.get("ptz_guard"):
+                self._toggle(lay, "guard", "Return to home position", lambda s, ch, on: s.set_guard(ch, on))
+                self._toggles["guard"].setToolTip("Go back to the home position by itself after the camera was moved")
+                home = QHBoxLayout()
+                go_home = QPushButton("Go home")
+                go_home.clicked.connect(lambda: self._run(lambda s, ch: s.guard_go(ch), "Moving to the home position", refresh=False))
+                set_home = QPushButton("Set as home")
+                set_home.setToolTip("Use where the camera points now as its home position")
+                set_home.clicked.connect(lambda: self._run(lambda s, ch: s.guard_save(ch), "Home position saved"))
+                home.addWidget(go_home)
+                home.addWidget(set_home)
+                lay.addLayout(home)
+            lay.addWidget(hline())
+
+        if caps.get("auto_track"):
+            lay.addWidget(section_label("Tracking"))
+            self._toggle(lay, "auto_track", "Auto-tracking", lambda s, ch, on: s.set_auto_track(ch, on))
             lay.addWidget(hline())
 
         # ---- lights
@@ -215,7 +232,7 @@ class ControlPanel(QWidget):
             self._ai_dots[key] = d
             r = QHBoxLayout()
             r.addWidget(d)
-            r.addWidget(QLabel(key.replace("_", "/").title()))
+            r.addWidget(QLabel("Doorbell press" if key == "visitor" else key.replace("_", "/").title()))
             r.addStretch(1)
             lay.addLayout(r)
         lay.addWidget(hline())
@@ -237,6 +254,8 @@ class ControlPanel(QWidget):
             "status_led": state.get("status_led"),
             "recording": state.get("recording"),
             "manual_record": state.get("manual_record"),
+            "auto_track": state.get("auto_track"),
+            "guard": state.get("guard"),
         }
         for key, val in mapping.items():
             sw = self._toggles.get(key)

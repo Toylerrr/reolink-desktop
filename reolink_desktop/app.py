@@ -241,7 +241,7 @@ class MainWindow(QMainWindow):
             self.manager.disconnect_device(dev_id)
             self.manager.connect_device(dev_id)
         elif action == "info":
-            DeviceInfoDialog(dev, self).exec()
+            DeviceInfoDialog(self.manager, dev, self).exec()
         elif action == "edit":
             dlg = DeviceDialog(self, dev.cfg)
             if dlg.exec():
