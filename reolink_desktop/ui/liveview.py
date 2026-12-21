@@ -227,7 +227,7 @@ class LiveTile(VideoSurface):
         info = dev.channel(self.slot[1]) if dev else None
         if not info:
             return
-        state = info.get("state", {})
+        state = info.get("state", {}) if dev.status == "connected" else {}  # nothing current while offline
         badges = [t.replace("_", "/").title() for t, on in state.get("ai", {}).items() if on]
         if state.get("motion") and not badges:
             badges = ["Motion"]
