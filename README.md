@@ -29,7 +29,8 @@ You can also [run it from source](#run-from-source).
 
 - **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
   channels (online and offline), and a red dot shows live motion or AI detection. A device's gear menu has reconnect,
-  device info, edit and remove.
+  device info, edit and remove. **Find devices on my network** in the Add device window looks for Reolink devices on
+  your local network, so you only have to enter the password.
 - **Automatic reconnect:** if an NVR or camera restarts, loses power or drops off the network, the app notices (usually
   within a minute), shows it as "Offline, reconnecting…" and keeps trying until it is back, also when it was off as the app
   started. Live video and alerts then continue by themselves. You get a notification when a device has been offline for
@@ -60,6 +61,9 @@ You can also [run it from source](#run-from-source).
 - **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
   the last grid is restored at start-up. The tour button cycles through pages, or through cameras one by one
   (right-click it to set the interval, 5 to 60 seconds).
+- **Pop out a camera:** the pop-out button (or right-click a tile) opens a camera in its own window, for example on a second
+  monitor. Double-click or F11 for full screen; right-click for always on top, audio, quality, snapshot and switching lens. Each camera's
+  window remembers its place. These windows stay open when the main window goes to the tray.
 - **Record from Live View:** the record button saves the selected camera's stream to `Videos/ReolinkDesktop` as MP4
   (video only, no re-encoding).
 - **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, plus line crossing,
@@ -82,6 +86,8 @@ You can also [run it from source](#run-from-source).
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, a
   motion-zone painter on top of a live snapshot, auto-tracking method, delays and pan limits, home position delay, and restart.
+- **Recording schedule** (Schedule tab in the camera settings): choose hour by hour, for each day of the week, when the
+  camera records continuously and when it records motion, people, vehicles or animals.
 - **Device health** (gear on a device, then Device info): model, firmware, serial, MAC and channels, disk or SD card status
   and how full it is, restart, and checking for and installing firmware
   updates for the NVR and its cameras. The check contacts reolink.com and only runs when you press the button.
@@ -146,10 +152,6 @@ PyInstaller does not cross-compile, so build on each OS:
 Pushing a `v*` tag (for example `v0.0.7`) builds both on GitHub Actions and publishes a release. That release is what
 installed copies pick up as an update, so bump `__version__` in `reolink_desktop/__init__.py` to match the tag.
 
-## Not supported yet
-
-- **Recording schedules:** editing the weekly schedule grid is not available in reolink_aio.
-
 ## Camera setup tips
 
 - Use the camera/NVR admin account or a user with enough rights. Port can stay on Auto.
@@ -170,6 +172,8 @@ reolink_desktop/
   camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
   devices.py               saved devices, connections, 3 s polling of motion/AI state
   config.py                devices.json + keyring
+  discovery.py             finds Reolink devices on the local network
+  schedule.py              reads and changes the weekly recording schedule (Baichuan)
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
   logsafe.py               keeps passwords and tokens out of the logs
@@ -177,8 +181,11 @@ reolink_desktop/
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
   ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs,
-                           alerts, camera settings, timeline, update window
+                           alerts, camera settings, schedule editor, timeline, pop-out windows, update window
 ```
+
+The network scan and the recording schedule follow
+[reolink-native-linux](https://github.com/TodesengelX/reolink-native-linux) (MIT license).
 
 Settings files are saved safely (written to a temporary file, then swapped in), so a crash or power cut can't leave
 them half written. If one can't be read, it is kept in the same folder with `.broken-<date>` added to its name instead of being overwritten.

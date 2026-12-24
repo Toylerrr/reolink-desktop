@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import theme
 from reolink_desktop.ui.common import ToggleSwitch
+from reolink_desktop.ui.schedule import ScheduleEditor
 
 
 class ZoneEditor(QWidget):
@@ -177,6 +178,11 @@ class CameraSettingsDialog(QDialog):
             gf.addRow("", reboot)
         tabs.addTab(g, "General")
 
+        # Recording schedule
+        self.schedule: Optional[ScheduleEditor] = None
+        if caps.get("recording"):
+            self._build_schedule(tabs)
+
         # Image
         im = QWidget()
         imf = QFormLayout(im)
@@ -263,6 +269,29 @@ class CameraSettingsDialog(QDialog):
         s.setSuffix(suffix)
         s.setValue(value)
         return s
+
+    def _build_schedule(self, tabs: QTabWidget) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        status = QLabel("Loading schedule…")
+        status.setStyleSheet(f"color:{theme.MUTED};")
+        status.setWordWrap(True)
+        lay.addWidget(status, alignment=Qt.AlignmentFlag.AlignTop)
+        tabs.addTab(page, "Schedule")
+
+        def loaded(tables: dict) -> None:
+            if not tables:
+                status.setText("This camera does not report a recording schedule that can be edited here.")
+                return
+            if "recording" in self.toggles:
+                status.setText("The schedule only applies while \"Scheduled recording\" is on in the General tab.")
+            else:
+                status.hide()
+            self.schedule = ScheduleEditor(tables)
+            lay.addWidget(self.schedule, 1)
+
+        self.manager.run(self.dev_id, lambda s: s.get_schedule(self.ch), on_done=loaded,
+                         on_error=lambda e: status.setText(f"Could not load the schedule: {e}"))
 
     def _build_tracking(self, tabs: QTabWidget, data: dict) -> None:
         caps, track = data["caps"], data["track"]
@@ -367,6 +396,8 @@ class CameraSettingsDialog(QDialog):
             out["track"] = track
         if self.sp_guard is not None and self.sp_guard.value() != d["guard_time"]:
             out["guard_time"] = self.sp_guard.value()
+        if self.schedule is not None and self.schedule.changes():
+            out["schedule"] = self.schedule.changes()
         if self.zone is not None and self.zone.changed:
             out["zone"] = {"cols": self.zone.cols, "rows": self.zone.rows, "table": self.zone.table()}
         return out

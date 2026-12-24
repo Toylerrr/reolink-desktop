@@ -21,6 +21,7 @@ from reolink_aio.exceptions import (
     ReolinkTimeoutError,
 )
 
+from reolink_desktop import schedule
 from reolink_desktop.config import DeviceConfig
 from reolink_desktop.media import HLS, find_ffmpeg
 
@@ -753,6 +754,8 @@ class CameraService:
             await attempt("post-recording time", h.set_post_recording_time(ch, changes["post_rec"]))
         if "recording" in changes:
             await attempt("recording", h.set_recording(ch, changes["recording"]))
+        if "schedule" in changes:
+            await attempt("recording schedule", self._set_schedule(ch, changes["schedule"]))
         if "ir" in changes:
             await attempt("infrared", h.set_ir_lights(ch, changes["ir"]))
         if "status_led" in changes:
@@ -777,6 +780,28 @@ class CameraService:
         except Exception:  # noqa: BLE001
             pass
         return failed
+
+    async def get_schedule(self, ch: int) -> dict[str, str]:
+        """The weekly recording schedule per recording type (see schedule.py), or {} if it can't be edited."""
+        ch, _ = split_channel(ch)
+        if hasattr(self.host, "demo_schedule"):
+            return dict(self.host.demo_schedule[ch])
+        bc = getattr(self.host, "baichuan", None)
+        if bc is None:
+            return {}
+        return schedule.read_tables(await bc.send(cmd_id=schedule.GET_CMD, channel=ch))
+
+    async def _set_schedule(self, ch: int, tables: dict[str, str]) -> None:
+        h = self.host
+        if hasattr(h, "demo_schedule"):
+            h.demo_schedule[ch].update(tables)
+            return
+        # start from the device's current settings, so everything else in them stays as it is
+        current = await h.baichuan.send(cmd_id=schedule.GET_CMD, channel=ch)
+        await h.baichuan.send(cmd_id=schedule.SET_CMD, channel=ch, body=schedule.replace_tables(current, tables))
+        saved = await self.get_schedule(ch)
+        if any(saved.get(kind) != table for kind, table in tables.items()):
+            raise RuntimeError("the device did not keep the new schedule")
 
     async def _set_name(self, ch: int, name: str) -> None:
         h = self.host

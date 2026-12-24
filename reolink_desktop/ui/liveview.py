@@ -240,6 +240,7 @@ class LiveView(QWidget):
     fullscreen_toggled = Signal()
     selection_changed = Signal(object)  # (dev_id, ch) or None
     settings_requested = Signal(str, int)
+    popout_requested = Signal(str, int)
 
     def __init__(self, manager: DeviceManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -341,6 +342,8 @@ class LiveView(QWidget):
         self.btn_audio.toggled.connect(self._audio_toggled)
         self.btn_panel = tool_button("sliders", "PTZ and camera controls", checkable=True)
         self.btn_panel.toggled.connect(self._panel_toggled)
+        self.btn_popout = tool_button("popout", "Open selected camera in its own window")
+        self.btn_popout.clicked.connect(self.pop_out)
         self.btn_full = tool_button("fullscreen", "Full screen (Esc to exit)")
         self.btn_full.clicked.connect(self.fullscreen_toggled)
         self.btn_record = tool_button("record", "Record selected camera to MP4", checkable=True)
@@ -350,7 +353,7 @@ class LiveView(QWidget):
         self.btn_talk.setIcon(icons.icon("mic", "#c9ccd1", "#ff4d4f"))
         self.btn_talk.toggled.connect(self._talk_toggled)
         self._talk = None  # (session, stop_mic, label)
-        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_talk, self.btn_panel, self.btn_full):
+        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_talk, self.btn_panel, self.btn_popout, self.btn_full):
             lay.addWidget(w)
         return bar
 
@@ -571,6 +574,7 @@ class LiveView(QWidget):
         if tile.slot is not None:
             menu.addAction(icons.icon("sliders"), "Controls (PTZ, lights)", lambda: self.btn_panel.setChecked(True))
             menu.addAction(icons.icon("gear"), "Camera settings…", lambda: self.settings_requested.emit(*tile.slot))
+            menu.addAction(icons.icon("popout"), "Open in its own window", self.pop_out)
             menu.addAction(icons.icon("camera"), "Save snapshot", self.save_snapshot)
             menu.addAction(icons.icon("refresh"), "Reconnect stream", tile.start)
             if tile.zoom > 1:
@@ -588,6 +592,13 @@ class LiveView(QWidget):
         else:
             menu.addAction("Empty tile: click a camera on the left to show it here").setEnabled(False)
         menu.exec(tile.mapToGlobal(pos))
+
+    def pop_out(self) -> None:
+        slot = self.selected_tile().slot
+        if slot is None:
+            self.manager.message.emit("Select a camera first", True)
+        else:
+            self.popout_requested.emit(*slot)
 
     def _replace_slot(self, i: int, slot: tuple[str, int]) -> None:
         idx = self.page * self.layout_n + i

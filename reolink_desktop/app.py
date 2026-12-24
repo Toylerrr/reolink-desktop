@@ -35,6 +35,7 @@ from reolink_desktop.ui.dialogs import DeviceDialog, DeviceInfoDialog
 from reolink_desktop.ui.events import EventFeed
 from reolink_desktop.ui.liveview import LiveView, snapshot_dir
 from reolink_desktop.ui.playback import PlaybackView
+from reolink_desktop.ui.popout import Popouts
 from reolink_desktop.ui.sidebar import Sidebar
 from reolink_desktop.ui.update import UpdateController
 
@@ -82,6 +83,8 @@ class MainWindow(QMainWindow):
         self.live.selection_changed.connect(self._live_selection)
         self.live.fullscreen_toggled.connect(self.toggle_fullscreen)
         self.live.settings_requested.connect(self._channel_settings)
+        self.popouts = Popouts(manager, self)
+        self.live.popout_requested.connect(self.popouts.open)
         self.events.open_event.connect(self._open_event)
         self.events.solo_changed.connect(lambda: self.sidebar.set_selected(self.events.solo))
         manager.message.connect(self._message)
@@ -190,6 +193,7 @@ class MainWindow(QMainWindow):
         avstream.HW.update(enabled=on, active=None)
         avstream.HW["failed"].clear()
         self.live.restart_streams()
+        self.popouts.restart_streams()
 
     def switch_tab(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
@@ -244,7 +248,7 @@ class MainWindow(QMainWindow):
             self.sidebar.set_selected(slot)
 
     def add_device(self) -> None:
-        dlg = DeviceDialog(self)
+        dlg = DeviceDialog(self, manager=self.manager)
         if dlg.exec():
             cfg: DeviceConfig = dlg.config()
             self.manager.add(cfg)
@@ -361,6 +365,7 @@ class MainWindow(QMainWindow):
             return
         self.alerts.tray.hide()
         self.alerts.pip.dismiss()
+        self.popouts.close_all()
         self.live.stop_all()
         self.playback.stop()
         self.manager.shutdown()
