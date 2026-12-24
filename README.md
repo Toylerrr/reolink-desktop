@@ -51,6 +51,10 @@ You can also [run it from source](#run-from-source).
   If the camera reports motion and detections per lens, each lens shows and alerts for its own.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (motion, person, vehicle, animal, doorbell, package, timer, manual),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, with a colour per type, choice of the clear or fluent recording, audio on/off, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+- **Export part of the timeline** (scissors button on Playback, or Shift+drag on the timeline): drag across the timeline to
+  choose a stretch, zoom in and drag its edges to fine-tune, then export it as one MP4. It can cross several recordings;
+  moments without a recording are left out. Nothing is re-encoded, so the video can start up to about 2 seconds before
+  the chosen moment. Playback of that device pauses while it exports, because devices allow one recording download at a time.
 - **Events:** everything your cameras detected on a day in one feed, newest first, with a picture of each. Click one to play
   it from a few seconds before. Choose which events and which cameras to show on the right (remembered between runs).
   Types include person, vehicle, animal, doorbell, package, face, crying, line crossing, zone intrusion, loitering, items left
@@ -182,10 +186,11 @@ reolink_desktop/
   autostart.py             starts the app at login, hidden in the tray
   logsafe.py               keeps passwords and tokens out of the logs
   updater.py               checks GitHub releases, downloads and installs updates
+  export.py                exports a stretch of the timeline as one MP4
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
   ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs,
-                           alerts, camera settings, schedule editor, timeline, pop-out windows, update window
+                           alerts, camera settings, schedule editor, timeline, export bar, pop-out windows, update window
 ```
 
 The network scan and the recording schedule follow

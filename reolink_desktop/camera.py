@@ -23,6 +23,7 @@ from reolink_aio.exceptions import (
 
 from reolink_desktop import schedule
 from reolink_desktop.config import DeviceConfig
+from reolink_desktop.export import export_range
 from reolink_desktop.media import HLS, find_ffmpeg
 
 _LOG = logging.getLogger(__name__)
@@ -660,6 +661,15 @@ class CameraService:
         finally:
             dl.close()
         return target
+
+    async def export(self, ch: int, clips: list[dict], start: dt.datetime, end: dt.datetime, target: Path,
+                     progress: Callable[[int, int], None] | None = None) -> float:
+        """Save start..end as one MP4, also across recordings. Returns the length of the video in seconds."""
+        if not self._baichuan_ok():
+            raise RuntimeError("Exporting a range is not available for this device")
+        ch, _ = split_channel(ch)  # clip['stream'] already carries the lens prefix
+        await HLS.stop()  # the device allows one recording download at a time
+        return await export_range(self.host.baichuan, ch, clips, start, end, target, find_ffmpeg(), progress)
 
     # ---- camera settings ----------------------------------------------------------
     SETTING_CAPS = [
