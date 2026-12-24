@@ -46,7 +46,9 @@ class LensCheckDialog(QDialog):
         hint = QLabel(
             "The top row shows both lenses as they are now. The rows below show what the camera sends over Baichuan (port 9000) "
             "for each way of asking. In each row, choose a picture that shows the tracking lens, then save. "
-            "Leave a row without a choice if none does."
+            "Leave a row without a choice if none does.\n"
+            "If both lenses show nearly the same view, compare the camera name written in the picture: it often ends in 1 for "
+            "the wide lens and 2 for the tracking lens. Scroll on a picture to zoom in."
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{theme.MUTED};")

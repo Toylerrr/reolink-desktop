@@ -24,7 +24,7 @@ from typing import NamedTuple, Optional
 from Cryptodome.Cipher import AES
 from reolink_aio.baichuan.media_decoder import TS_PTS_OFFSET, MpegTsMuxer
 from reolink_aio.baichuan.util import AES_IV, decrypt_baichuan, encrypt_baichuan, md5_str_modern
-from reolink_aio.baichuan.xmls import LOGIN_XML, LOGOUT_XML
+from reolink_aio.baichuan.xmls import LOGIN_XML, LOGOUT_XML, SUB_CHANNEL_EXTENSION_XML
 
 _LOG = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ STREAM_MSG = 20
 CONNECT_TIMEOUT = 4
 LOGIN_TIMEOUT = 5
 START_TIMEOUT = 8     # seconds from asking for video until some arrives
+LENS_START_TIMEOUT = 15  # NVRs can be slow to fetch the second lens from the camera
 SILENCE = 10          # seconds without data before the connection counts as dead
 KEEPALIVE = 10
 MAX_STREAMS = 4       # per device; NVRs allow only so many logins. More than this use RTSP.
@@ -63,30 +64,35 @@ class Preview(NamedTuple):
     name: str
     channel: int = 0            # added to the channel number in the XML
     per_channel: bool = False   # the handle also contains that channel number
+    sub_channel: Optional[int] = None  # the lens, in an extra XML part like reolink_aio's other commands
 
 
 STREAMS = {"main": Preview(0, 0, "mainStream"), "sub": Preview(1, 256, "subStream")}
 # The tracking lens of a dual-lens camera on an NVR. Devices differ, and may answer a request they don't know with
 # the wide lens, so the user has to pick the right one (see ui/lenscheck.py). From nodelink-js (MIT),
-# https://github.com/apocaliss92/nodelink-js, and Neolink ("extern").
+# https://github.com/apocaliss92/nodelink-js; the last one of each is a guess.
 LENS_STREAMS = {
     "main": {
         "extern-channel": Preview(0, 1024, "externStream", 0, True),
         "extern-next": Preview(0, 1024, "externStream", 1, True),
         "main-2": Preview(2, 0, "mainStream"),
-        "extern": Preview(0, 1024, "externStream"),
+        "main-lens": Preview(0, 0, "mainStream", sub_channel=1),
     },
     "sub": {
         "mobile-channel": Preview(0, 512, "mobileStream", 0, True),
         "mobile-next": Preview(0, 512, "mobileStream", 1, True),
         "sub-3": Preview(3, 256, "subStream"),
-        "mobile": Preview(0, 512, "mobileStream"),
+        "sub-lens": Preview(1, 256, "subStream", sub_channel=1),
     },
 }
 STREAMS.update(LENS_STREAMS["main"] | LENS_STREAMS["sub"])
 
 
 class BaichuanError(Exception):
+    pass
+
+
+class _TimedOut(BaichuanError):
     pass
 
 
@@ -121,7 +127,9 @@ class BaichuanSource:
 
 
 # ---- video frames -> MPEG-TS -----------------------------------------------------------------------------
-_VIDEO = (b"00dc", b"01dc")  # keyframe, other frame
+# Keyframes are "00dc" and other frames "01dc". The first digit is the lens or channel, so it can also be 1 to 9.
+_KEYFRAME = tuple(b"%d0dc" % n for n in range(10))
+_VIDEO = _KEYFRAME + tuple(b"%d1dc" % n for n in range(10))
 _AUDIO = (b"05wb", b"01wb")
 _INFO = (b"1001", b"1002")
 _MAGICS = (*_VIDEO, *_AUDIO, *_INFO)
@@ -153,6 +161,8 @@ class MediaToTs:
         self._buf = bytearray()
         self._need = 8
         self._muxer: Optional[MpegTsMuxer] = None
+        self._lens = b""  # first digit of the frames that we show, in case a stream carries several
+        self.seen: dict[str, int] = {}  # how many of each kind of frame came in, for the log
         self._last_us = 0
         self._elapsed = 0
 
@@ -178,7 +188,11 @@ class MediaToTs:
                         self._need = after - pos
                         break
                     named = bytes(buf[pos + 4:pos + 8]).decode("ascii", "replace")
-                    out.append(self._frame(magic == _VIDEO[0], named, micros, bytes(buf[start:start + size])))
+                    self.seen[magic.decode()] = self.seen.get(magic.decode(), 0) + 1
+                    if magic in _KEYFRAME and not self._lens:
+                        self._lens = magic[:1]
+                    if magic[:1] == self._lens:
+                        out.append(self._frame(magic in _KEYFRAME, named, micros, bytes(buf[start:start + size])))
                     pos = after
                     continue
             elif magic in _AUDIO:
@@ -250,6 +264,8 @@ class BaichuanReader:
         self._cipher = "aes"
         self._key = b""
         self._media = MediaToTs()
+        self._accepted = False
+        self._received = 0  # bytes of video data
         self._out = b""
         self._pos = 0
         self._kept: Optional[list[bytes]] = []  # what was read so far, until the decoder is settled
@@ -296,9 +312,16 @@ class BaichuanReader:
         self._sent = time.monotonic()
         self._sock.sendall(self._preview(CMD_VIDEO))
         # Wait for the first picture here, so that a refusal isn't mistaken for a decoder problem.
-        deadline = time.monotonic() + START_TIMEOUT
-        while not self._out:
-            self._out = self._next_media(deadline)
+        deadline = time.monotonic() + (START_TIMEOUT if self.source.stream in ("main", "sub") else LENS_START_TIMEOUT)
+        try:
+            while not self._out:
+                self._out = self._next_media(deadline)
+        except _TimedOut as exc:
+            _LOG.info("No picture for channel %s, %s: accepted %s, %d bytes, frames %s",
+                      self.source.channel, self.source.stream, self._accepted, self._received, self._media.seen)
+            if not self._accepted and not self._received:
+                raise
+            raise BaichuanError(f"The device accepted this, but sent no picture ({self._received // 1024} KB received)") from exc
         self._kept = [self._out]
 
     def close(self) -> None:
@@ -324,7 +347,10 @@ class BaichuanReader:
             channel=channel, handle=how.handle + (channel if how.per_channel else 0),
             stream=f"\n<streamType>{how.name}</streamType>" if cmd == CMD_VIDEO else "",
         )
-        return self._pack(cmd, self._encrypt(body, ch), ch, how.number, STREAM_MSG)
+        ext = b""
+        if how.sub_channel is not None:
+            ext = self._encrypt(SUB_CHANNEL_EXTENSION_XML.format(channel=channel, sub_channel=how.sub_channel), ch)
+        return self._pack(cmd, ext + self._encrypt(body, ch), ch, how.number, STREAM_MSG, offset=len(ext))
 
     def _login(self, access: BaichuanAccess) -> None:
         deadline = time.monotonic() + LOGIN_TIMEOUT
@@ -371,9 +397,9 @@ class BaichuanReader:
 
     @staticmethod
     def _pack(cmd: int, body: bytes, channel: int = HOST_ID, stream: int = 0, msg: int = 1,
-              status: int = 0, cls: int = CLASS_MODERN) -> bytes:
+              status: int = 0, cls: int = CLASS_MODERN, offset: int = 0) -> bytes:
         head = MAGIC + struct.pack("<IIBBHHH", cmd, len(body), channel, stream, msg, status, cls)
-        return head + (struct.pack("<I", 0) if cls in CLASSES_24 else b"") + body
+        return head + (struct.pack("<I", offset) if cls in CLASSES_24 else b"") + body
 
     def _send(self, cmd: int, body: bytes, *args, **kwargs) -> None:
         self._sent = time.monotonic()
@@ -411,7 +437,7 @@ class BaichuanReader:
                 pass
             now = time.monotonic()
             if now > (deadline or self._heard + SILENCE):
-                raise BaichuanError("No answer on port 9000" if deadline else "The video stopped coming on port 9000")
+                raise _TimedOut("No answer on port 9000" if deadline else "The video stopped coming on port 9000")
         return message
 
     def _wait_for(self, cmd: int, deadline: float) -> _Message:
@@ -425,16 +451,19 @@ class BaichuanReader:
             self._send(CMD_KEEPALIVE, b"")
         m = self._next_message(deadline)
         if deadline is not None and time.monotonic() > deadline:
-            raise BaichuanError("No picture on port 9000")
+            raise _TimedOut("No picture on port 9000")
         if m.cmd != CMD_VIDEO:
             return b""
         if not m.offset:
             if m.status >= 300:
                 raise BaichuanError(f"The device refused the stream on port 9000 (status {m.status})")
             if not m.body or self._decrypt_text(m.body, m.channel):
+                self._accepted = True
                 return b""  # the answer to our request, not video
+            self._received += len(m.body)
             return self._media.feed(m.body)
         payload = m.body[m.offset:]
+        self._received += len(payload)
         encrypted = re.search(r"<encryptLen>(\d+)</encryptLen>", self._decrypt_text(m.body[:m.offset], m.channel), re.I)
         if encrypted and self._cipher == "aes":
             size = int(encrypted[1])
