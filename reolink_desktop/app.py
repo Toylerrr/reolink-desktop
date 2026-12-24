@@ -215,6 +215,7 @@ class MainWindow(QMainWindow):
     def _set_hd_baichuan(self, on: bool) -> None:
         prefs().set("hd_baichuan", on)
         self.live.restart_streams()
+        self.popouts.restart_streams()
 
     def switch_tab(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
