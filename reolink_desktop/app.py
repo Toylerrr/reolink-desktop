@@ -161,6 +161,11 @@ class MainWindow(QMainWindow):
         act.toggled.connect(self._set_hw_decode)
         info = m.addAction(f"Live decoder: {avstream.hw_status()}")
         info.setEnabled(False)
+        hd = m.addAction("HD live video over Baichuan (port 9000)")
+        hd.setCheckable(True)
+        hd.setChecked(bool(prefs().get("hd_baichuan", True)))
+        hd.setToolTip("Get HD video the way the official app does. Turn off to use RTSP.")
+        hd.toggled.connect(self._set_hd_baichuan)
         m.addSeparator()
         tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
         for key, label, tip in (
@@ -189,6 +194,10 @@ class MainWindow(QMainWindow):
         prefs().set("hw_decode", on)
         avstream.HW.update(enabled=on, active=None)
         avstream.HW["failed"].clear()
+        self.live.restart_streams()
+
+    def _set_hd_baichuan(self, on: bool) -> None:
+        prefs().set("hd_baichuan", on)
         self.live.restart_streams()
 
     def switch_tab(self, index: int) -> None:

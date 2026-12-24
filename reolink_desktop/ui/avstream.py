@@ -1,4 +1,4 @@
-"""Live RTSP decoding with PyAV: RTSP over TCP, low latency, automatic reconnect.
+"""Live decoding with PyAV: RTSP over TCP or Reolink's Baichuan protocol, low latency, automatic reconnect.
 
 Qt's media player uses RTSP over UDP, which drops packets on busy networks (smeared or frozen
 video). PyAV lets us force TCP and reconnect on our own terms. Frames are scaled to the tile size
@@ -13,6 +13,8 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
+
+from reolink_desktop.bcstream import BaichuanReader, BaichuanSource
 
 _LOG = logging.getLogger(__name__)
 
@@ -31,6 +33,10 @@ RTSP_OPTIONS = {
     "timeout": "10000000",  # socket timeout, microseconds
     "max_delay": "500000",
 }
+# The first keyframe says all there is to know, so don't wait to measure the frame rate. No "nobuffer" here:
+# it throws away what was read for the analysis, so the first picture would have to wait for the next keyframe.
+BAICHUAN_OPTIONS = {"analyzeduration": "200000", "fpsprobesize": "0"}
+GIVE_UP_AFTER = 3  # failed reconnects before trying another source for a stream that did work
 
 
 # ---- hardware decoding ---------------------------------------------------------------------------------
@@ -78,6 +84,7 @@ class AvStream(QObject):
         self._stop: Optional[threading.Event] = None
         self._pending = False
         self.target = (1280, 720)
+        self.source_name = ""  # where the picture comes from, for the tile menu
         self._rec_path: Optional[str] = None  # set from the GUI; the decoder thread opens/closes the file
 
     def start_recording(self, path: str) -> None:
@@ -90,16 +97,17 @@ class AvStream(QObject):
     def recording(self) -> bool:
         return self._rec_path is not None
 
-    def play(self, url: str | list[str]) -> None:
-        """Play a stream. Given several URLs, try them in order and stay on the first that works."""
+    def play(self, url: str | list[str | BaichuanSource]) -> None:
+        """Play a stream. Given several sources, try them in order and stay on the first that works."""
         self.stop()
         stop = threading.Event()
         self._stop = stop
         self._pending = False
         urls = [url] if isinstance(url, str) else [u for u in url if u]
-        threading.Thread(target=self._run, args=(urls, stop), name="rtsp-decoder", daemon=True).start()
+        threading.Thread(target=self._run, args=(urls, stop), name="live-decoder", daemon=True).start()
 
     def stop(self) -> None:
+        self.source_name = ""
         if self._stop is not None:
             self._stop.set()
             self._stop = None
@@ -115,19 +123,23 @@ class AvStream(QObject):
         scale = min(1.0, tw / w, th / h)
         return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
 
-    def _run(self, urls: list[str], stop: threading.Event) -> None:
+    def _run(self, urls: list[str | BaichuanSource], stop: threading.Event) -> None:
         backoff = 1.0
         index = 0  # which URL is in use; moves on while none has produced a picture yet
         working = False
+        misses = 0  # connections in a row without a picture
         seen_errors: set[str] = set()
         while not stop.is_set() and urls:
             url = urls[index]
             container = None
+            reader: Optional[BaichuanReader] = None
             out = None
             hw_type = None
             first = True
             try:
-                container, hw_type = self._open(url)
+                if isinstance(url, BaichuanSource):
+                    reader = url.open(stop)
+                container, hw_type = self._open(reader or url)
                 vs = container.streams.video[0]
                 if hw_type is None:
                     vs.codec_context.thread_type = "AUTO"
@@ -148,9 +160,13 @@ class AvStream(QObject):
                         if first:
                             first = False
                             working = True
+                            misses = 0
                             backoff = 1.0
+                            self.source_name = "Baichuan (port 9000)" if reader else str(url).partition("://")[0].upper()
                             HW["active"] = hw_type or "cpu"
                             self.first_frame.emit()
+                if reader is not None and reader.error is not None:
+                    raise reader.error
                 if not stop.is_set():
                     self.status.emit("Stream ended, reconnecting…")
             except Exception as exc:  # noqa: BLE001
@@ -160,7 +176,12 @@ class AvStream(QObject):
                 text = f"{exc}"
                 (_LOG.debug if text in seen_errors else _LOG.info)("Stream error: %s", text)
                 seen_errors.add(text)
-                if hw_type and first:
+                if first:
+                    misses += 1
+                    if misses >= GIVE_UP_AFTER:
+                        working = False
+                lost = isinstance(url, BaichuanSource) and (reader is None or reader.error is not None)
+                if hw_type and first and not lost:
                     # the GPU decoder never produced a picture: stop using it, retry straight away
                     _LOG.warning("Hardware decoding with %s failed (%s), falling back", hw_type, exc)
                     HW["failed"].add(hw_type)
@@ -179,32 +200,44 @@ class AvStream(QObject):
                         container.close()
                     except Exception:  # noqa: BLE001
                         pass
+                if reader is not None:
+                    reader.close()
             if stop.wait(backoff):
                 break
             backoff = min(backoff * 2, 10.0)
 
-    def _open(self, url: str):
+    def _open(self, url: str | BaichuanReader):
         """Open the stream with the first GPU decoder that works, else on the CPU."""
+        reader = url if isinstance(url, BaichuanReader) else None
+        args = {"options": BAICHUAN_OPTIONS, "format": "mpegts"} if reader else {"options": RTSP_OPTIONS, "timeout": (15, 10)}
         for hw_type in hw_candidates():
             try:
                 from av.codec.hwaccel import HWAccel
 
                 container = av.open(
-                    url, options=RTSP_OPTIONS, timeout=(15, 10),
-                    hwaccel=HWAccel(device_type=hw_type, allow_software_fallback=True),
+                    url, hwaccel=HWAccel(device_type=hw_type, allow_software_fallback=True), **args,
                 )
             except Exception as exc:  # noqa: BLE001
+                if reader is not None:
+                    if reader.error is not None:
+                        raise reader.error
+                    reader.rewind()
                 msg = str(exc).lower()
                 if any(k in msg for k in ("connection", "timed out", "refused", "401", "404", "unauthorized", "i/o")):
                     raise  # a network problem, not a GPU problem
                 _LOG.warning("Hardware decoder %s unavailable (%s)", hw_type, exc)
                 HW["failed"].add(hw_type)
                 continue
+            if reader is not None:
+                reader.settled()
             if not getattr(container.streams.video[0].codec_context, "is_hwaccel", True):
                 container.streams.video[0].codec_context.thread_type = "AUTO"
                 return container, None
             return container, hw_type
-        return av.open(url, options=RTSP_OPTIONS, timeout=(15, 10)), None
+        container = av.open(url, **args)
+        if reader is not None:
+            reader.settled()
+        return container, None
 
     # ---- recording (runs on the decoder thread) ---------------------------------
     def _record(self, packet, vs, out):

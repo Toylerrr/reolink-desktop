@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from reolink_aio.api import Host
-from reolink_aio.enums import VodRequestType
+from reolink_aio.enums import ConnectionEnum, VodRequestType
 from reolink_aio.exceptions import (
     CredentialsInvalidError,
     LoginError,
@@ -163,6 +163,7 @@ class CameraService:
     def __init__(self, host: Any = None, cfg: Optional[DeviceConfig] = None) -> None:
         self.host = host
         self.cfg = cfg
+        self._bc_access: Any = None  # BaichuanAccess, once HD video over port 9000 is wanted
         self.ready = False  # connect() has finished once, so refresh() can also bring back a lost connection
 
     @classmethod
@@ -394,6 +395,29 @@ class CameraService:
         ch, prefix = split_channel(ch)
         stream = prefix + stream
         return await self.host.get_snapshot(ch, stream=stream)
+
+    async def live_sources(self, ch: int, stream: str = "main", native: bool = True) -> list:
+        """What to play for live view, in the order to try: BaichuanSource (if native is True) and URLs.
+
+        Only HD video goes over Baichuan, because that is what some NVRs damage over RTSP. The tracking lens
+        always uses its URLs: devices differ in how they number it, and could send the wide lens instead.
+        """
+        sources: list = []
+        bc = getattr(self.host, "baichuan", None)
+        if native and stream == "main" and ch < LENS_OFFSET and bc is not None and bc.connection_type == ConnectionEnum.tcp:
+            from reolink_desktop.bcstream import BaichuanAccess, BaichuanSource
+
+            if self._bc_access is None:
+                self._bc_access = BaichuanAccess(self.host.host, bc.port, self.cfg.username, self.cfg.password)
+            sources.append(BaichuanSource(self._bc_access, ch))
+        try:
+            urls = await self.rtsp_url(ch, stream)
+        except Exception as exc:  # noqa: BLE001
+            if not sources:
+                raise
+            _LOG.debug("No RTSP address to fall back to: %s", exc)
+            urls = None
+        return sources + ([urls] if isinstance(urls, str) else list(urls or []))
 
     async def rtsp_url(self, ch: int, stream: str = "main") -> Optional[str | list[str]]:
         """Live stream URL, or a list of URLs to try in order.

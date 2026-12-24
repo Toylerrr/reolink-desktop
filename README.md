@@ -37,7 +37,10 @@ You can also [run it from source](#run-from-source).
   the password, so it can't lock your account.
 - **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
   for single view. Scroll the mouse wheel on any video (live or playback) to zoom in, drag to move around, middle-click to reset. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
-  Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.
+  HD video uses Reolink's own Baichuan protocol (port 9000), like the official app, because some NVRs send damaged HD
+  video over RTSP. If that doesn't work, the tile switches to RTSP by itself. The fluent stream, the tracking lens, HD with
+  audio on, and more than 4 HD streams from one device always use RTSP. Right-click a tile to see which one it uses, or turn Baichuan off under the gear button.
+  RTSP runs over TCP; both are decoded with PyAV and reconnect by themselves if the network hiccups.
   They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
   tile switches that tile to Qt's player so you can hear it. Each tile shows the camera name and what is being detected.
   Right-click a tile for controls, camera settings, snapshot, reconnect, reset zoom, and removing it from the view.
@@ -170,6 +173,7 @@ reolink_desktop/
   camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
   devices.py               saved devices, connections, 3 s polling of motion/AI state
   config.py                devices.json + keyring
+  bcstream.py              HD live video over the Baichuan protocol (port 9000)
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
   logsafe.py               keeps passwords and tokens out of the logs
