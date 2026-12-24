@@ -59,6 +59,7 @@ class LiveTile(VideoSurface):
             self.av.frame.connect(self._av_frame)
             self.av.first_frame.connect(self._watchdog_stop)
             self.av.status.connect(self._av_status)
+        self.paused = False  # set while another tab is open or the window is in the tray
         self._watchdog = QTimer(self, singleShot=True, interval=FIRST_FRAME_TIMEOUT_MS)
         self._watchdog.timeout.connect(lambda: self._stream_failed("no video received"))
         self._snap_timer = QTimer(self, interval=SNAPSHOT_MS)
@@ -82,7 +83,7 @@ class LiveTile(VideoSurface):
 
     def start(self) -> None:
         self.stop()
-        if self.slot is None:
+        if self.slot is None or self.paused:
             return
         dev = self.manager.get(self.slot[0])
         ch_info = dev.channel(self.slot[1]) if dev else None
@@ -506,9 +507,12 @@ class LiveView(QWidget):
     def stop_all(self) -> None:
         self.stop_talk()
         for tile in self.tiles:
+            tile.paused = True
             tile.stop()
 
     def resume(self) -> None:
+        for tile in self.tiles:
+            tile.paused = False
         for tile in self.tiles[: self.layout_n]:
             if tile.mode == "idle":
                 tile.start()

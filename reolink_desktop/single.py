@@ -46,11 +46,17 @@ class SingleInstance(QObject):
         self._lock.setStaleLockTime(0)
         self._server: QLocalServer | None = None
 
-    def acquire(self) -> bool:
-        """True if this is the only copy. False if another copy is running (it was asked to show itself)."""
+    def acquire(self, show_other: bool = True) -> bool:
+        """True if this is the only copy. False if another copy is running (it was asked to show itself).
+
+        With show_other=False (a hidden start at login) a running copy is left as it is.
+        """
         if self._lock.tryLock(200):
             self._listen()
             return True
+        if not show_other:
+            _LOG.info("Reolink Desktop is already running")
+            return False
         _LOG.info("Reolink Desktop is already running; showing the existing window")
         # The other copy may still be starting up and not listening yet, so retry for a few seconds.
         deadline = time.monotonic() + 5
