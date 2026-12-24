@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from PySide6.QtCore import QObject, QRectF, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -21,7 +21,10 @@ class VideoSurface(QWidget):
     double_clicked = Signal()
     zoom_changed = Signal(float)
 
+    aimed = Signal(float, float, float, float)  # left, top, width, height as fractions; no size for a click
+
     MAX_ZOOM = 8.0
+    AIM_DRAG = 8  # how far the mouse must move before a click becomes a box
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -40,6 +43,10 @@ class VideoSurface(QWidget):
         self._cy = 0.5
         self._drag_from = None
         self._drag_center = (0.5, 0.5)
+        # aiming: clicks and drags pick a part of the picture instead of moving the digital zoom
+        self.aiming = False
+        self._aim_from: Optional[QPointF] = None
+        self._aim_to: Optional[QPointF] = None
 
     def set_frame(self, img: QImage) -> None:
         self._image = img
@@ -81,26 +88,63 @@ class VideoSurface(QWidget):
         self._cx = min(max(self._cx, half), 1 - half)
         self._cy = min(max(self._cy, half), 1 - half)
 
+    @staticmethod
+    def _view_point(rect: QRectF, pos) -> tuple[float, float]:
+        """A position in the widget as fractions of the visible picture, limited to its edges."""
+        u = min(max((pos.x() - rect.left()) / rect.width(), 0.0), 1.0)
+        v = min(max((pos.y() - rect.top()) / rect.height(), 0.0), 1.0)
+        return u, v
+
+    def _image_point(self, rect: QRectF, pos) -> tuple[float, float]:
+        """The same as fractions of the whole picture, also when zoomed in."""
+        u, v = self._view_point(rect, pos)
+        return self._cx + (u - 0.5) / self.zoom, self._cy + (v - 0.5) / self.zoom
+
     def set_zoom(self, zoom: float, anchor=None) -> None:
         zoom = min(max(1.0, zoom), self.MAX_ZOOM)
         rect = self._display_rect()
         if rect is not None and anchor is not None and rect.width() > 0:
             # keep the image point under the cursor where it is
-            u = min(max((anchor.x() - rect.left()) / rect.width(), 0.0), 1.0)
-            v = min(max((anchor.y() - rect.top()) / rect.height(), 0.0), 1.0)
-            px = self._cx - 0.5 / self.zoom + u / self.zoom
-            py = self._cy - 0.5 / self.zoom + v / self.zoom
+            u, v = self._view_point(rect, anchor)
+            px, py = self._image_point(rect, anchor)
             self._cx = px - u / zoom + 0.5 / zoom
             self._cy = py - v / zoom + 0.5 / zoom
         self.zoom = zoom
         self._clamp_center()
-        self.setCursor(Qt.CursorShape.OpenHandCursor if zoom > 1 else Qt.CursorShape.ArrowCursor)
+        self._update_cursor()
         self.zoom_changed.emit(zoom)
         self.update()
 
     def reset_zoom(self) -> None:
         self._cx = self._cy = 0.5
         self.set_zoom(1.0)
+
+    def _update_cursor(self) -> None:
+        if self.aiming:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self.zoom > 1 else Qt.CursorShape.ArrowCursor)
+
+    # ---- aiming ---------------------------------------------------------------
+    def set_aiming(self, on: bool) -> None:
+        if on != self.aiming:
+            self.aiming = on
+            self._aim_from = self._aim_to = self._drag_from = None
+            self._update_cursor()
+            self.update()
+
+    def _aim_done(self, start: QPointF, end: QPointF) -> None:
+        rect = self._display_rect()
+        if rect is None:
+            return
+        if (end - start).manhattanLength() <= self.AIM_DRAG:
+            if rect.contains(start):
+                self.aimed.emit(*self._image_point(rect, start), 0.0, 0.0)
+            return
+        (x1, y1), (x2, y2) = self._image_point(rect, start), self._image_point(rect, end)
+        w, h = abs(x2 - x1), abs(y2 - y1)
+        if w * self.zoom > 0.01 and h * self.zoom > 0.01:  # not a line, and not only in the black bars
+            self.aimed.emit(min(x1, x2), min(y1, y2), w, h)
 
     def wheelEvent(self, e) -> None:  # noqa: N802
         delta = e.angleDelta().y()
@@ -110,6 +154,9 @@ class VideoSurface(QWidget):
         e.accept()
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        if self._aim_from is not None:
+            self._aim_to = e.position()
+            self.update()
         rect = self._display_rect()
         if self._drag_from is not None and rect is not None and self.zoom > 1:
             d = e.position() - self._drag_from
@@ -120,16 +167,21 @@ class VideoSurface(QWidget):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if self._aim_from is not None and e.button() == Qt.MouseButton.LeftButton:
+            start, self._aim_from, self._aim_to = self._aim_from, None, None
+            self.update()
+            self._aim_done(start, e.position())
         if self._drag_from is not None:
             self._drag_from = None
-            if self.zoom > 1:
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self._update_cursor()
         super().mouseReleaseEvent(e)
 
     def mousePressEvent(self, e) -> None:  # noqa: N802
         if e.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-            if self.zoom > 1:
+            self.clicked.emit()  # selecting another tile can switch aiming off
+            if self.aiming:
+                self._aim_from = e.position()
+            elif self.zoom > 1:
                 self._drag_from = e.position()
                 self._drag_center = (self._cx, self._cy)
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -138,7 +190,7 @@ class VideoSurface(QWidget):
         super().mousePressEvent(e)
 
     def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802
-        if e.button() == Qt.MouseButton.LeftButton:
+        if e.button() == Qt.MouseButton.LeftButton and not self.aiming:  # the first click already moved the camera
             self.double_clicked.emit()
 
     def paintEvent(self, _e) -> None:  # noqa: N802
@@ -189,6 +241,12 @@ class VideoSurface(QWidget):
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
             p.setPen(QColor("#ffffff"))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, label)
+        if self._aim_from is not None and self._aim_to is not None:
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            fill = QColor(theme.ACCENT)
+            fill.setAlpha(50)
+            p.setBrush(fill)
+            p.drawRect(QRectF(self._aim_from, self._aim_to).normalized())
         if self.show_border:
             pen = QPen(QColor(theme.ACCENT if self.selected else "#2a2f38"))
             pen.setWidth(2 if self.selected else 1)

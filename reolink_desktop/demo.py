@@ -25,7 +25,7 @@ class DemoHost:
         self._names = {0: "Front Door", 1: "Driveway PTZ"}
         self._caps = {
             0: {"ir_lights", "floodLight", "status_led", "siren_play", "recording", "privacy_mask", "visitor"},
-            1: {"ir_lights", "pan_tilt", "zoom_basic", "ptz", "ptz_speed", "ptz_presets", "ptz_patrol", "recording", "manual_record", "autotrack_stream", "auto_track", "auto_track_method",
+            1: {"ir_lights", "pan_tilt", "zoom_basic", "ptz", "ptz_speed", "ptz_3d_zoom", "ptz_presets", "ptz_patrol", "recording", "manual_record", "autotrack_stream", "auto_track", "auto_track_method",
                 "auto_track_disappear_time", "auto_track_stop_time", "auto_track_limit", "ptz_guard"},
             None: {"hdd", "reboot", "update"},
         }
@@ -308,6 +308,9 @@ class DemoHost:
             self._pan[ch] = {"Gate": 0, "Garage": 10, "Street": 20}[preset]
             return
         self._move[ch] = {"Left": -1, "Right": 1, "LeftUp": -1, "LeftDown": -1, "RightUp": 1, "RightDown": 1}.get(command, 0)
+
+    async def demo_aim(self, ch, left, top, width, height):
+        self._pan[ch] += (left + width / 2 - 0.5) * 12.8  # what _render() needs to bring that point to the middle
 
     async def ctrl_ptz_patrol(self, ch, on):
         self._move[ch] = 1 if on else 0

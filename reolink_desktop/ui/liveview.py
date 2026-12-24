@@ -339,6 +339,10 @@ class LiveView(QWidget):
         self.btn_snapshot.clicked.connect(self.save_snapshot)
         self.btn_audio = tool_button("volume-x", "Audio (selected camera)", checkable=True)
         self.btn_audio.toggled.connect(self._audio_toggled)
+        self.btn_aim = tool_button("crosshair", "Aim: click the picture to centre the camera there, or drag a box to zoom in", checkable=True)
+        self.btn_aim.toggled.connect(self._aim_toggled)
+        self.btn_aim.setVisible(False)  # only for cameras that support it
+        self._aim_slot: Slot_ = None
         self.btn_panel = tool_button("sliders", "PTZ and camera controls", checkable=True)
         self.btn_panel.toggled.connect(self._panel_toggled)
         self.btn_full = tool_button("fullscreen", "Full screen (Esc to exit)")
@@ -350,7 +354,7 @@ class LiveView(QWidget):
         self.btn_talk.setIcon(icons.icon("mic", "#c9ccd1", "#ff4d4f"))
         self.btn_talk.toggled.connect(self._talk_toggled)
         self._talk = None  # (session, stop_mic, label)
-        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_talk, self.btn_panel, self.btn_full):
+        for w in (self.cmb_quality, self.btn_snapshot, self.btn_record, self.btn_audio, self.btn_talk, self.btn_aim, self.btn_panel, self.btn_full):
             lay.addWidget(w)
         return bar
 
@@ -370,6 +374,7 @@ class LiveView(QWidget):
             idx = len(self.tiles)
             tile = LiveTile(self.manager)
             tile.clicked.connect(lambda i=idx: self.select_tile(i))
+            tile.aimed.connect(lambda left, top, w, h, i=idx: self._aim(i, left, top, w, h))
             tile.double_clicked.connect(lambda i=idx: self._tile_double_clicked(i))
             tile.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             tile.customContextMenuRequested.connect(lambda pos, i=idx: self._tile_menu(i, pos))
@@ -526,6 +531,7 @@ class LiveView(QWidget):
             tile.pipe.set_muted(j != i or self.muted)
         slot = self.tiles[i].slot
         self.panel.set_channel(slot)
+        self._update_aim()
         dev = self.manager.get(slot[0]) if slot else None
         info = dev.channel(slot[1]) if dev and slot else None
         self.lbl_selected.setText(f"{dev.title} · {info['name']}" if dev and info else "")
@@ -625,6 +631,7 @@ class LiveView(QWidget):
                 tile.refresh_overlay()
         if self.selected_tile().slot and self.selected_tile().slot[0] == dev_id:
             self.panel.refresh()
+            self._update_aim()
 
     def _autofill(self) -> None:
         """Fill the grid with every online channel the first time devices connect."""
@@ -669,6 +676,35 @@ class LiveView(QWidget):
                 if tile.mode == "stream":
                     tile.start()
         self.select_tile(self.selected_index)
+
+    # ---- aiming -----------------------------------------------------------------------
+    def _update_aim(self) -> None:
+        """Offer aiming when the selected camera supports it, and stop aiming when another one is selected."""
+        slot = self.selected_tile().slot
+        dev = self.manager.get(slot[0]) if slot else None
+        info = dev.channel(slot[1]) if dev and dev.status == "connected" else None
+        can = bool(info and info["caps"].get("ptz_3d_zoom"))
+        self.btn_aim.setVisible(can)
+        if not can or slot != self._aim_slot:
+            self.btn_aim.setChecked(False)
+        self._apply_aim()
+
+    def _aim_toggled(self, on: bool) -> None:
+        self._aim_slot = self.selected_tile().slot if on else None
+        self._apply_aim()
+
+    def _apply_aim(self) -> None:
+        on = self.btn_aim.isChecked()
+        for i, tile in enumerate(self.tiles):
+            tile.set_aiming(on and i == self.selected_index)
+
+    def _aim(self, i: int, left: float, top: float, width: float, height: float) -> None:
+        tile = self.tiles[i]
+        if tile.slot is None:
+            return
+        (dev_id, ch), stream = tile.slot, tile.stream
+        tile.reset_zoom()  # the chosen spot moves to the middle of the whole picture
+        self.manager.run(dev_id, lambda s: s.aim(ch, left, top, width, height, stream))
 
     def _panel_toggled(self, on: bool) -> None:
         self.panel.setVisible(on)

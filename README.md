@@ -41,6 +41,8 @@ You can also [run it from source](#run-from-source).
   They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
   tile switches that tile to Qt's player so you can hear it. Each tile shows the camera name and what is being detected.
   Right-click a tile for controls, camera settings, snapshot, reconnect, reset zoom, and removing it from the view.
+- **Aim by clicking** (crosshair button, shown when the selected camera supports Reolink's 3D zoom): click the picture to
+  centre the camera there, or drag a box to zoom in on it. The mouse wheel still zooms the picture digitally.
 - **Controls panel** (sliders button or a channel's gear): PTZ pad (hold to move), zoom, speed, presets, patrol,
   infrared, floodlight with brightness, status LED, scheduled and manual recording, siren, and live indicators for motion and
   each AI type the camera supports. It also shows the camera's model, firmware and battery level (battery cameras).

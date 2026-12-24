@@ -39,6 +39,7 @@ CAPABILITIES = [
     "zoom",
     "ptz",
     "ptz_speed",
+    "ptz_3d_zoom",
     "ptz_presets",
     "ptz_patrol",
     "battery",
@@ -63,6 +64,23 @@ LENS_OFFSET = 100
 CONNECT_TIMEOUT = 180
 STATES_TIMEOUT = 90
 MOTION_TIMEOUT = 45
+BC_AIM = 445  # Baichuan command that pans, tilts and zooms to a part of the picture
+AIM_SPEED = 32  # 1 to 64
+# The body the official app sends for BC_AIM, as documented by reolink-native-linux (MIT License,
+# Copyright (c) 2026 reolink-client-linux contributors, https://github.com/TodesengelX/reolink-native-linux).
+# An NVR ignores or refuses the pixel form that reolink_aio sends. The channel goes in the message extension.
+AIM_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<body>
+<Ptz3DLocation version="1.1">
+<topLeftX>{left:e}</topLeftX>
+<topLeftY>{top:e}</topLeftY>
+<width>{width:e}</width>
+<height>{height:e}</height>
+<speed>{speed}</speed>
+<streamType>{stream}Stream</streamType>
+</Ptz3DLocation>
+</body>
+"""
 BC_KEEPALIVE = 93  # Baichuan command that only checks that the device answers
 
 
@@ -251,6 +269,8 @@ class CameraService:
                 own = len(self._lenses_with(ch, "motion_detection")) > 1
                 wide = dict(info, name=f"{info['name']} (Wide)", lens="wide", base=ch, own_events=own)
                 tele = dict(info, channel=ch + LENS_OFFSET, name=f"{info['name']} (Tracking)", lens="tracking", base=ch, own_events=own)
+                for lens in (wide, tele):
+                    lens["caps"] = dict(info["caps"], ptz_3d_zoom=self._can_aim(lens["channel"]))
                 if own:
                     wide["state"] = self._lens_state(ch, WIDE, info["state"])
                     tele["state"] = self._lens_state(ch, TELE, info["state"])
@@ -453,6 +473,41 @@ class CameraService:
         real, _ = split_channel(ch)
         cap = "pan_tilt" if self._has(real, "pan_tilt") else "zoom_basic"
         await self.host.set_ptz_command(real, command=command, speed=speed, **self._lens_args(real, cap, ch))
+
+    def _can_aim(self, ch: int) -> bool:
+        """Whether aiming works from the picture of this lens. A feature of the camera as a whole means the wide lens."""
+        real, _ = split_channel(ch)
+        lens = TELE if ch >= LENS_OFFSET else WIDE
+        if _m(self.host, "supported", real, "ptz_3d_zoom", default=False):
+            return lens == WIDE
+        return lens in self._lenses_with(real, "ptz_3d_zoom")
+
+    async def aim(self, ch: int, left: float, top: float, width: float = 0.0, height: float = 0.0, stream: str = "main") -> None:
+        """Move the camera so that a box fills the picture, or centre it on a point when the box has no size.
+
+        The box is given as fractions (0 to 1) of the whole picture.
+        """
+        h = self.host
+        real, _ = split_channel(ch)
+        if hasattr(h, "demo_aim"):
+            await h.demo_aim(real, left, top, width, height)
+            return
+        lens = self._lens_args(real, "ptz_3d_zoom", ch)
+        size = (_m(h, "ptz_3d_zoom_range", real, default={}) or {}).get("mainStream", {})
+        full_w, full_h = size.get("width"), size.get("height")
+        if _safe(lambda: h.is_nvr, default=False) or lens or not full_w or not full_h:
+            body = AIM_XML.format(left=left, top=top, width=width, height=height, speed=AIM_SPEED, stream=stream)
+            await h.baichuan.send(cmd_id=BC_AIM, channel=real, body=body, **lens)
+            return
+        # reolink_aio takes the centre of the box in pixels. A box as large as the picture doesn't zoom.
+        await h.set_ptz_3d_zoom(
+            real,
+            pos_x=round((left + width / 2) * full_w),
+            pos_y=round((top + height / 2) * full_h),
+            pos_width=max(1, round((width or 1) * full_w)),
+            pos_height=max(1, round((height or 1) * full_h)),
+            speed=AIM_SPEED,
+        )
 
     async def ptz_preset(self, ch: int, preset: str) -> None:
         real, _ = split_channel(ch)
