@@ -39,6 +39,9 @@ class DemoHost:
         self._image = {"bright": 128, "contrast": 128, "saturation": 128, "sharpen": 128, "hue": 128}
         for ch in (0, 1):
             self._caps[ch] |= {"isp_bright", "isp_contrast", "isp_satruation", "isp_sharpen", "isp_hue", "dayNight", "md_sensitivity", "ai_sensitivity", "post_rec_time"}
+        hours = "0" * 7 + "1" * 15 + "0" * 2
+        self.demo_schedule = {ch: {"Normal": "0" * 168, "MD": "1" * 168, "people": "1" * 168, "vehicle": hours * 7, "dog_cat": "0" * 168}
+                              for ch in (0, 1)}
         self._motion = {0: False, 1: False}
         self._visitor = False
         self._track = {"enable": True, "method": 4, "disappear_time": 20, "stop_time": 10, "left": -1, "right": -1}

@@ -1,6 +1,7 @@
 """Add/edit device dialog and device info dialog."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
@@ -12,6 +13,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -21,13 +24,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from reolink_desktop import discovery
 from reolink_desktop.config import DeviceConfig
 from reolink_desktop.devices import Device, DeviceManager
 from reolink_desktop.ui import theme
 
 
 class DeviceDialog(QDialog):
-    def __init__(self, parent=None, cfg: Optional[DeviceConfig] = None) -> None:
+    def __init__(self, parent=None, cfg: Optional[DeviceConfig] = None, manager: Optional[DeviceManager] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Edit device" if cfg else "Add device")
         self.setMinimumWidth(420)
@@ -44,6 +48,10 @@ class DeviceDialog(QDialog):
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{theme.MUTED};")
         lay.addWidget(hint)
+        self.manager = manager
+        self._scan: Optional[Future] = None
+        if manager is not None:
+            self._build_finder(lay)
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -94,6 +102,67 @@ class DeviceDialog(QDialog):
             self.ed_user.setText(cfg.username)
             self.ed_pass.setText(cfg.password)
             self.cmb_proto.setCurrentIndex({None: 0, False: 1, True: 2}[cfg.use_https])
+
+    # ---- network scan ----------------------------------------------------------
+    def _build_finder(self, lay: QVBoxLayout) -> None:
+        line = QHBoxLayout()
+        self.btn_scan = QPushButton("Find devices on my network")
+        self.btn_scan.setAutoDefault(False)
+        self.btn_scan.clicked.connect(self._start_scan)
+        line.addWidget(self.btn_scan)
+        self.lbl_scan = QLabel()
+        self.lbl_scan.setWordWrap(True)
+        self.lbl_scan.setStyleSheet(f"color:{theme.MUTED};")
+        line.addWidget(self.lbl_scan, 1)
+        lay.addLayout(line)
+        self.lst_found = QListWidget()
+        self.lst_found.setFixedHeight(130)
+        self.lst_found.itemClicked.connect(self._pick)
+        self.lst_found.itemActivated.connect(self._pick)
+        self.lst_found.hide()
+        lay.addWidget(self.lst_found)
+
+    def _start_scan(self) -> None:
+        networks = discovery.local_networks()
+        self.lst_found.hide()
+        if not networks:
+            self.lbl_scan.setText("This computer isn't connected to a home network.")
+            return
+        self.btn_scan.setEnabled(False)
+        self.lbl_scan.setText(f"Looking in {', '.join(str(n) for n in networks)}…")
+        self._scan = self.manager.bridge.submit(discovery.scan(networks), self._scanned, self._scan_failed)
+
+    def _scan_failed(self, exc: BaseException) -> None:
+        self.btn_scan.setEnabled(True)
+        self.lbl_scan.setText(f"The search failed: {exc}")
+
+    def _scanned(self, found: list[dict]) -> None:
+        self.btn_scan.setEnabled(True)
+        if not found:
+            self.lbl_scan.setText("No Reolink devices found. If yours is on another network, enter its address below.")
+            return
+        self.lbl_scan.setText(f"Found {len(found)}. Pick one, then enter its password.")
+        known = {d.cfg.host.lower() for d in self.manager.devices.values()}
+        self.lst_found.clear()
+        for dev in found:
+            added = dev["host"] in known or dev["name"].lower() in known
+            text = dev["host"] + (f"  ·  {dev['name']}" if dev["name"] else "") + ("  (already added)" if added else "")
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, dev["host"])
+            if added:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.lst_found.addItem(item)
+        self.lst_found.show()
+        self.adjustSize()
+
+    def _pick(self, item: QListWidgetItem) -> None:
+        self.ed_host.setText(item.data(Qt.ItemDataRole.UserRole))
+        self.ed_pass.setFocus()
+
+    def done(self, result: int) -> None:
+        if self._scan is not None:
+            self._scan.cancel()
+        super().done(result)
 
     def _demo(self) -> None:
         self.demo_requested = True
