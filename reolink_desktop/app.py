@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from reolink_desktop import __version__, logsafe
+from reolink_desktop import __version__, autostart, logsafe
 from reolink_desktop.bridge import AsyncBridge
 from reolink_desktop.config import DeviceConfig, prefs
 from reolink_desktop.devices import DeviceManager
@@ -42,7 +42,7 @@ APP_NAME = "Reolink Desktop"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, manager: DeviceManager) -> None:
+    def __init__(self, manager: DeviceManager, hidden: bool = False) -> None:
         super().__init__()
         self.manager = manager
         self._quitting = False
@@ -96,7 +96,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ready")
         QTimer.singleShot(0, self.updates.report_previous_install)
 
-        if not manager.devices:
+        if not manager.devices and not hidden:
             QTimer.singleShot(300, self.add_device)
 
     # ---- top bar ---------------------------------------------------------------
@@ -162,6 +162,12 @@ class MainWindow(QMainWindow):
         info = m.addAction(f"Live decoder: {avstream.hw_status()}")
         info.setEnabled(False)
         m.addSeparator()
+        login = m.addAction("Start at login, hidden in the tray")
+        login.setCheckable(True)
+        login.setEnabled(autostart.supported())
+        login.setChecked(autostart.supported() and autostart.is_enabled())
+        login.setToolTip("Start in the background when you sign in, so alerts work without opening the app.")
+        login.toggled.connect(self._set_autostart)
         tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
         for key, label, tip in (
             ("minimize_to_tray", "Minimize to system tray", "Minimizing hides the window; the app keeps running in the tray."),
@@ -190,6 +196,12 @@ class MainWindow(QMainWindow):
         avstream.HW.update(enabled=on, active=None)
         avstream.HW["failed"].clear()
         self.live.restart_streams()
+
+    def _set_autostart(self, on: bool) -> None:
+        try:
+            autostart.set_enabled(on)
+        except OSError as exc:
+            self._message(f"Could not change start at login: {exc.strerror or exc}", True)
 
     def switch_tab(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)
@@ -309,6 +321,14 @@ class MainWindow(QMainWindow):
     def _tray_usable(self) -> bool:
         return QSystemTrayIcon.isSystemTrayAvailable() and self.alerts.tray.isVisible()
 
+    def start_hidden(self) -> None:
+        """Start in the tray without showing the window. Without a tray, open normally so the app can be reached."""
+        if self._tray_usable():
+            self.live.stop_all()
+            self._paused_live = True
+        else:
+            self.show()
+
     def hide_to_tray(self, explain: bool = False) -> None:
         """Hide the window but keep devices connected so alerts keep working."""
         if self.isFullScreen():
@@ -372,6 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="reolink-desktop", description="Desktop client for Reolink cameras and NVRs")
     parser.add_argument("--demo", action="store_true", help="add a simulated NVR so you can try the app without hardware")
     parser.add_argument("--debug", action="store_true", help="verbose logging")
+    parser.add_argument(autostart.HIDDEN_FLAG, action="store_true", help="start in the system tray without opening the window")
     args = parser.parse_args(argv)
     logsafe.install(logging.DEBUG if args.debug else logging.INFO, "%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not args.debug:
@@ -389,21 +410,32 @@ def main(argv: list[str] | None = None) -> int:
     from reolink_desktop.single import SingleInstance
 
     instance = SingleInstance()
-    if not instance.acquire():
+    if not instance.acquire(show_other=not args.hidden):
         return 0
     from reolink_desktop.ui import avstream
 
     avstream.HW["enabled"] = bool(prefs().get("hw_decode", True))
     theme.apply(app)
 
+    autostart.repair()
+    hidden = args.hidden
+    if hidden:
+        opened: list[bool] = []  # the user started the app by hand while this copy was waiting
+        instance.on_activate = lambda: opened.append(True)
+        autostart.wait_for_tray(lambda: bool(opened))
+        hidden = not opened
+
     hide_subprocess_windows()
     bridge = AsyncBridge()
     manager = DeviceManager(bridge)
     if args.demo and not any(d.cfg.demo for d in manager.devices.values()):
         manager.add(DeviceConfig(host="demo", name="Demo NVR", demo=True))
-    win = MainWindow(manager)
+    win = MainWindow(manager, hidden)
     instance.on_activate = win.restore_from_tray
-    win.show()
+    if hidden:
+        win.start_hidden()
+    else:
+        win.show()
     manager.connect_all()
     code = app.exec()
     bridge.stop()

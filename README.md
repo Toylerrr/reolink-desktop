@@ -72,6 +72,9 @@ You can also [run it from source](#run-from-source).
 - **System tray**: minimizing or closing the window hides it to the tray, where the app keeps running and alerts keep
   coming. Click the tray icon to bring the window back; right-click it to turn alerts on or off, or to quit. Both behaviours can be
   turned off in the app settings (gear button). Live video pauses while hidden, unless a clip is being recorded.
+- **Start at login:** turn it on under the gear button and the app starts hidden in the tray when you sign in, so alerts work
+  after a reboot without opening it. It is off by default. If you move the app folder, open the app once to update the entry.
+  On a Linux desktop without a system tray the window opens normally instead.
 - **One copy at a time:** starting the app again while it is already running (even hidden in the tray) brings the
   existing window to the front instead of opening a second copy.
 - **Automatic updates:** the app checks GitHub for a new release at start-up and twice a day. When one is out it shows
@@ -172,6 +175,7 @@ reolink_desktop/
   config.py                devices.json + keyring
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
+  autostart.py             starts the app at login, hidden in the tray
   logsafe.py               keeps passwords and tokens out of the logs
   updater.py               checks GitHub releases, downloads and installs updates
   media.py                 ffmpeg lookup + local HLS server for playback
