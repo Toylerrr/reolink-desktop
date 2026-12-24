@@ -18,6 +18,7 @@ from reolink_desktop.ui import icons
 from reolink_desktop.ui.common import tool_button
 from reolink_desktop.ui.controls import ControlPanel
 from reolink_desktop.ui.avstream import AV_AVAILABLE, AvStream
+from reolink_desktop.ui.lenscheck import LensCheckDialog, chosen_lens
 from reolink_desktop.ui.video import MediaPipe, VideoSurface
 
 _LOG = logging.getLogger(__name__)
@@ -106,9 +107,10 @@ class LiveTile(VideoSurface):
             self._start_snapshots()
             return
         native = bool(prefs().get("hd_baichuan", True))
+        lens = chosen_lens(*self.slot, stream) if ch >= LENS_OFFSET else None
         self.manager.run(
             self.slot[0],
-            lambda s: s.live_sources(ch, stream, native),
+            lambda s: s.live_sources(ch, stream, native, lens),
             on_done=lambda sources: self._got_sources(gen, sources),
             on_error=lambda _e: gen == self._gen and self._start_snapshots(),
         )
@@ -590,6 +592,9 @@ class LiveView(QWidget):
                 other = info["channel"] + LENS_OFFSET if info["lens"] == "wide" else info["base"]
                 label = "Switch to tracking lens" if info["lens"] == "wide" else "Switch to wide lens"
                 menu.addAction(icons.icon("camera"), label, lambda: self._replace_slot(i, (tile.slot[0], other)))
+                if AV_AVAILABLE and dev.service and dev.service.lens_candidates(info["base"]):
+                    menu.addAction(icons.icon("camera"), "Find the tracking lens over Baichuan…",
+                                   lambda: self._check_lens(tile.slot[0], info["base"]))
             menu.addAction(icons.icon("grid-1" if self.layout_n > 1 else "grid-4"),
                            "Single view" if self.layout_n > 1 else "Back to grid", lambda: self._tile_double_clicked(i))
             if tile.source_name():
@@ -599,6 +604,13 @@ class LiveView(QWidget):
         else:
             menu.addAction("Empty tile: click a camera on the left to show it here").setEnabled(False)
         menu.exec(tile.mapToGlobal(pos))
+
+    def _check_lens(self, dev_id: str, ch: int) -> None:
+        if LensCheckDialog(self.manager, dev_id, ch, self).exec():
+            self.manager.message.emit("Saved how to show the tracking lens", False)
+            for tile in self.tiles[: self.layout_n]:
+                if tile.slot == (dev_id, ch + LENS_OFFSET) and tile.mode != "idle":
+                    tile.start()
 
     def _replace_slot(self, i: int, slot: tuple[str, int]) -> None:
         idx = self.page * self.layout_n + i

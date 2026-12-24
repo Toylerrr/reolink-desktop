@@ -73,6 +73,22 @@ def hw_status() -> str:
     return "auto: " + (", ".join(hw_candidates()) or "no GPU decoders available, using CPU")
 
 
+def grab_picture(source: BaichuanSource, stop: threading.Event) -> QImage:
+    """The first picture of a stream. Blocks, so not for the GUI thread."""
+    reader = source.open(stop)
+    try:
+        with av.open(reader, format="mpegts", options=BAICHUAN_OPTIONS) as container:
+            for frame in container.decode(video=0):
+                h = max(2, frame.height * 960 // frame.width // 2 * 2)
+                plane = frame.reformat(width=960, height=h, format="rgb24").planes[0]
+                return QImage(bytes(plane), 960, h, plane.line_size, QImage.Format.Format_RGB888).copy()
+        raise reader.error or ValueError("No picture")
+    except av.error.FFmpegError as exc:
+        raise reader.error or exc
+    finally:
+        reader.close()
+
+
 class AvStream(QObject):
     frame = Signal(QImage)
     first_frame = Signal()
@@ -223,7 +239,7 @@ class AvStream(QObject):
                         raise reader.error
                     reader.rewind()
                 msg = str(exc).lower()
-                if any(k in msg for k in ("connection", "timed out", "refused", "401", "404", "unauthorized", "i/o")):
+                if any(k in msg for k in ("connection", "timed out", "refused", "401", "404", "unauthorized", "input/output", "immediate exit")):
                     raise  # a network problem, not a GPU problem
                 _LOG.warning("Hardware decoder %s unavailable (%s)", hw_type, exc)
                 HW["failed"].add(hw_type)

@@ -396,20 +396,43 @@ class CameraService:
         stream = prefix + stream
         return await self.host.get_snapshot(ch, stream=stream)
 
-    async def live_sources(self, ch: int, stream: str = "main", native: bool = True) -> list:
+    def _baichuan_access(self) -> Any:
+        """The login for video over port 9000, or None if the device doesn't answer there."""
+        bc = getattr(self.host, "baichuan", None)
+        if bc is None or bc.connection_type != ConnectionEnum.tcp:
+            return None
+        if self._bc_access is None:
+            from reolink_desktop.bcstream import BaichuanAccess
+
+            self._bc_access = BaichuanAccess(self.host.host, bc.port, self.cfg.username, self.cfg.password)
+        return self._bc_access
+
+    def lens_candidates(self, ch: int) -> dict[str, dict[str, Any]]:
+        """The ways to ask for the tracking lens of a camera over Baichuan: quality -> name -> BaichuanSource."""
+        from reolink_desktop.bcstream import LENS_STREAMS, BaichuanSource
+
+        access = self._baichuan_access()
+        if access is None:
+            return {}
+        return {quality: {name: BaichuanSource(access, ch, name) for name in names} for quality, names in LENS_STREAMS.items()}
+
+    async def live_sources(self, ch: int, stream: str = "main", native: bool = True, lens: str | None = None) -> list:
         """What to play for live view, in the order to try: BaichuanSource (if native is True) and URLs.
 
         Only HD video goes over Baichuan, because that is what some NVRs damage over RTSP. The tracking lens
-        always uses its URLs: devices differ in how they number it, and could send the wide lens instead.
+        uses it for both qualities, but only when "lens" (a name in LENS_STREAMS) says how to ask for it: devices
+        differ, and could send the wide lens instead.
         """
         sources: list = []
-        bc = getattr(self.host, "baichuan", None)
-        if native and stream == "main" and ch < LENS_OFFSET and bc is not None and bc.connection_type == ConnectionEnum.tcp:
-            from reolink_desktop.bcstream import BaichuanAccess, BaichuanSource
+        real, prefix = split_channel(ch)
+        access = self._baichuan_access() if native and (lens if prefix else stream == "main") else None
+        if access is not None:
+            from reolink_desktop.bcstream import LENS_STREAMS, BaichuanSource
 
-            if self._bc_access is None:
-                self._bc_access = BaichuanAccess(self.host.host, bc.port, self.cfg.username, self.cfg.password)
-            sources.append(BaichuanSource(self._bc_access, ch))
+            if not prefix:
+                sources.append(BaichuanSource(access, real))
+            elif lens in LENS_STREAMS[stream]:
+                sources.append(BaichuanSource(access, real, lens))
         try:
             urls = await self.rtsp_url(ch, stream)
         except Exception as exc:  # noqa: BLE001
@@ -424,7 +447,7 @@ class CameraService:
 
         Usually RTSP. The tracking lens sub stream is not offered over RTSP, so it gets FLV over the
         device's own protocol, then FLV over plain HTTP (FFmpeg's HTTPS can fail against the device's
-        TLS), then RTMP.
+        TLS), then RTMP. If all of these are switched off, its HD stream over RTSP still beats snapshots.
         """
         ch, prefix = split_channel(ch)
         stream = prefix + stream
@@ -445,6 +468,12 @@ class CameraService:
                     rtmp = None
                 if rtmp:
                     urls.append(rtmp)
+            try:
+                hd = await self.host.get_rtsp_stream_source(ch, stream="autotrack_main")
+            except Exception:  # noqa: BLE001
+                hd = None
+            if hd:
+                urls.append(hd)
             return urls or None
         return await self.host.get_rtsp_stream_source(ch, stream=stream)
 

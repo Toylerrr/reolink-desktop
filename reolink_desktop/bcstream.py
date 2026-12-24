@@ -53,8 +53,37 @@ PREVIEW_XML = """<?xml version="1.0" encoding="UTF-8" ?>
 </Preview>
 </body>
 """
-# stream name -> (number in the message header, handle, name in the XML)
-STREAMS = {"main": (0, 0, "mainStream"), "sub": (1, 256, "subStream")}
+
+
+class Preview(NamedTuple):
+    """How to ask for a stream."""
+
+    number: int   # in the message header
+    handle: int
+    name: str
+    channel: int = 0            # added to the channel number in the XML
+    per_channel: bool = False   # the handle also contains that channel number
+
+
+STREAMS = {"main": Preview(0, 0, "mainStream"), "sub": Preview(1, 256, "subStream")}
+# The tracking lens of a dual-lens camera on an NVR. Devices differ, and may answer a request they don't know with
+# the wide lens, so the user has to pick the right one (see ui/lenscheck.py). From nodelink-js (MIT),
+# https://github.com/apocaliss92/nodelink-js, and Neolink ("extern").
+LENS_STREAMS = {
+    "main": {
+        "extern-channel": Preview(0, 1024, "externStream", 0, True),
+        "extern-next": Preview(0, 1024, "externStream", 1, True),
+        "main-2": Preview(2, 0, "mainStream"),
+        "extern": Preview(0, 1024, "externStream"),
+    },
+    "sub": {
+        "mobile-channel": Preview(0, 512, "mobileStream", 0, True),
+        "mobile-next": Preview(0, 512, "mobileStream", 1, True),
+        "sub-3": Preview(3, 256, "subStream"),
+        "mobile": Preview(0, 512, "mobileStream"),
+    },
+}
+STREAMS.update(LENS_STREAMS["main"] | LENS_STREAMS["sub"])
 
 
 class BaichuanError(Exception):
@@ -264,9 +293,8 @@ class BaichuanReader:
         self._sock.settimeout(0.3)  # so that a stop is noticed quickly
         self._heard = time.monotonic()
         self._login(access)
-        number, handle, name = STREAMS[self.source.stream]
-        body = PREVIEW_XML.format(channel=self.source.channel, handle=handle, stream=f"\n<streamType>{name}</streamType>")
-        self._send(CMD_VIDEO, self._encrypt(body, self.source.channel), self.source.channel, number, STREAM_MSG)
+        self._sent = time.monotonic()
+        self._sock.sendall(self._preview(CMD_VIDEO))
         # Wait for the first picture here, so that a refusal isn't mistaken for a decoder problem.
         deadline = time.monotonic() + START_TIMEOUT
         while not self._out:
@@ -278,10 +306,7 @@ class BaichuanReader:
         if sock is not None:
             try:
                 if self._logged_in:
-                    number, handle, _name = STREAMS[self.source.stream]
-                    body = PREVIEW_XML.format(channel=self.source.channel, handle=handle, stream="")
-                    ch = self.source.channel
-                    sock.sendall(self._pack(CMD_VIDEO_STOP, self._encrypt(body, ch), ch, number, STREAM_MSG))
+                    sock.sendall(self._preview(CMD_VIDEO_STOP))
                     sock.sendall(self._pack(CMD_LOGOUT, self._encrypt(LOGOUT_XML, HOST_ID)))
             except OSError:
                 pass
@@ -289,6 +314,17 @@ class BaichuanReader:
         if self._has_slot:
             self._has_slot = False
             self.source.access.slots.release()
+
+    def _preview(self, cmd: int) -> bytes:
+        """The message that starts or stops the stream."""
+        ch = self.source.channel
+        how = STREAMS[self.source.stream]
+        channel = ch + how.channel
+        body = PREVIEW_XML.format(
+            channel=channel, handle=how.handle + (channel if how.per_channel else 0),
+            stream=f"\n<streamType>{how.name}</streamType>" if cmd == CMD_VIDEO else "",
+        )
+        return self._pack(cmd, self._encrypt(body, ch), ch, how.number, STREAM_MSG)
 
     def _login(self, access: BaichuanAccess) -> None:
         deadline = time.monotonic() + LOGIN_TIMEOUT
