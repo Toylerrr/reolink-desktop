@@ -38,7 +38,9 @@ You can also [run it from source](#run-from-source).
   the password, so it can't lock your account.
 - **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
   for single view. Scroll the mouse wheel on any video (live or playback) to zoom in, drag to move around, middle-click to reset. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
-  Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.
+  HD video uses Reolink's own Baichuan protocol (port 9000), like the official app, because some NVRs send damaged HD
+  video over RTSP. If that doesn't work, the tile switches to RTSP by itself. The fluent stream, HD with audio on, and more than 4 HD streams from one device always use RTSP. Right-click a tile to see which one it uses, or turn Baichuan off under the gear button.
+  RTSP runs over TCP; both are decoded with PyAV and reconnect by themselves if the network hiccups.
   They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
   tile switches that tile to Qt's player so you can hear it. Each tile shows the camera name and what is being detected.
   Right-click a tile for controls, camera settings, snapshot, reconnect, reset zoom, and removing it from the view.
@@ -47,7 +49,9 @@ You can also [run it from source](#run-from-source).
   each AI type the camera supports. It also shows the camera's model, firmware and battery level (battery cameras).
   Cameras that support them also get auto-tracking on/off and a home position to return to after being moved.
 - **Dual-lens cameras** (TrackMix on an NVR) show up as two channels, "(Wide)" and "(Tracking)". Put both in the grid,
-  or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
+  or right-click a tile and choose "Switch to tracking/wide lens". If the tracking lens only shows snapshots, right-click it and choose
+  "Find the tracking lens over Baichuan…". Cameras differ in how they name that lens, so the app shows you what each option
+  sends and you pick the right pictures, for HD and for the grid. Playback works per lens too.
   If the camera reports motion and detections per lens, each lens shows and alerts for its own.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (motion, person, vehicle, animal, doorbell, package, timer, manual),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, with a colour per type, choice of the clear or fluent recording, audio on/off, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
@@ -181,6 +185,7 @@ reolink_desktop/
   config.py                devices.json + keyring
   discovery.py             finds Reolink devices on the local network
   schedule.py              reads and changes the weekly recording schedule (Baichuan)
+  bcstream.py              HD live video over the Baichuan protocol (port 9000)
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
   autostart.py             starts the app at login, hidden in the tray
@@ -189,7 +194,7 @@ reolink_desktop/
   export.py                exports a stretch of the timeline as one MP4
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
-  ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs,
+  ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs, lens check,
                            alerts, camera settings, schedule editor, timeline, export bar, pop-out windows, update window
 ```
 

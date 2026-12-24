@@ -164,6 +164,11 @@ class MainWindow(QMainWindow):
         act.toggled.connect(self._set_hw_decode)
         info = m.addAction(f"Live decoder: {avstream.hw_status()}")
         info.setEnabled(False)
+        hd = m.addAction("HD live video over Baichuan (port 9000)")
+        hd.setCheckable(True)
+        hd.setChecked(bool(prefs().get("hd_baichuan", True)))
+        hd.setToolTip("Get HD video the way the official app does. Turn off to use RTSP.")
+        hd.toggled.connect(self._set_hd_baichuan)
         m.addSeparator()
         login = m.addAction("Start at login, hidden in the tray")
         login.setCheckable(True)
@@ -206,6 +211,10 @@ class MainWindow(QMainWindow):
             autostart.set_enabled(on)
         except OSError as exc:
             self._message(f"Could not change start at login: {exc.strerror or exc}", True)
+
+    def _set_hd_baichuan(self, on: bool) -> None:
+        prefs().set("hd_baichuan", on)
+        self.live.restart_streams()
 
     def switch_tab(self, index: int) -> None:
         self.tabs.button(index).setChecked(True)

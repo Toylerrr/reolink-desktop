@@ -1,4 +1,4 @@
-"""Live View: multi-camera grid with per-tile RTSP streams (snapshot fallback)."""
+"""Live View: multi-camera grid with per-tile streams (snapshot fallback)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -18,6 +18,7 @@ from reolink_desktop.ui import icons
 from reolink_desktop.ui.common import tool_button
 from reolink_desktop.ui.controls import ControlPanel
 from reolink_desktop.ui.avstream import AV_AVAILABLE, AvStream
+from reolink_desktop.ui.lenscheck import LensCheckDialog, chosen_lens
 from reolink_desktop.ui.video import MediaPipe, VideoSurface
 
 _LOG = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ def offline_text(dev: Device) -> str:
 
 
 class LiveTile(VideoSurface):
-    """One grid cell. Streams RTSP via Qt Multimedia, or polls snapshots as a fallback."""
+    """One grid cell. Streams over Baichuan or RTSP, or polls snapshots as a fallback."""
 
     def __init__(self, manager: DeviceManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -106,10 +107,12 @@ class LiveTile(VideoSurface):
         if battery:
             self._start_snapshots()
             return
+        native = bool(prefs().get("hd_baichuan", True))
+        lens = chosen_lens(*self.slot, stream) if ch >= LENS_OFFSET else None
         self.manager.run(
             self.slot[0],
-            lambda s: s.rtsp_url(ch, stream),
-            on_done=lambda url: self._got_url(gen, url),
+            lambda s: s.live_sources(ch, stream, native, lens),
+            on_done=lambda sources: self._got_sources(gen, sources),
             on_error=lambda _e: gen == self._gen and self._start_snapshots(),
         )
 
@@ -125,18 +128,18 @@ class LiveTile(VideoSurface):
                 self.av.stop()
         self.mode = "idle"
 
-    def _got_url(self, gen: int, url: Optional[str | list[str]]) -> None:
+    def _got_sources(self, gen: int, sources: list) -> None:
         if gen != self._gen:
             return
-        urls = [url] if isinstance(url, str) else list(url or [])
-        if not urls:
+        urls = [s for s in sources if isinstance(s, str)]  # all that Qt's player can use
+        if self.av is not None and sources and not (self.want_audio and urls):
+            self._update_target()
+            self.av.play(sources)
+        elif urls:
+            self.pipe.play(urls[0])
+        else:
             self._start_snapshots()
             return
-        if self.av is not None and not self.want_audio:
-            self._update_target()
-            self.av.play(urls)
-        else:
-            self.pipe.play(urls[0])
         self._watchdog.start()
 
     def _av_frame(self, img: QImage) -> None:
@@ -144,6 +147,14 @@ class LiveTile(VideoSurface):
             self.set_frame(img)
         if self.av:
             self.av.frame_consumed()
+
+    def source_name(self) -> str:
+        """How the picture gets here, or "" if there is none yet."""
+        if self.mode == "snapshot":
+            return "snapshots"
+        if self.mode != "stream" or self.current_image() is None:
+            return ""
+        return (self.av.source_name if self.av else "") or "RTSP"
 
     def can_record(self) -> bool:
         return self.mode == "stream" and self.av is not None and not self.want_audio
@@ -589,8 +600,13 @@ class LiveView(QWidget):
                 other = info["channel"] + LENS_OFFSET if info["lens"] == "wide" else info["base"]
                 label = "Switch to tracking lens" if info["lens"] == "wide" else "Switch to wide lens"
                 menu.addAction(icons.icon("camera"), label, lambda: self._replace_slot(i, (tile.slot[0], other)))
+                if AV_AVAILABLE and dev.service and dev.service.lens_candidates(info["base"]):
+                    menu.addAction(icons.icon("camera"), "Find the tracking lens over Baichuan…",
+                                   lambda: self._check_lens(tile.slot[0], info["base"]))
             menu.addAction(icons.icon("grid-1" if self.layout_n > 1 else "grid-4"),
                            "Single view" if self.layout_n > 1 else "Back to grid", lambda: self._tile_double_clicked(i))
+            if tile.source_name():
+                menu.addAction(f"Video source: {tile.source_name()}").setEnabled(False)
             menu.addSeparator()
             menu.addAction(icons.icon("x"), "Remove from view", self.clear_selected_tile)
         else:
@@ -603,6 +619,13 @@ class LiveView(QWidget):
             self.manager.message.emit("Select a camera first", True)
         else:
             self.popout_requested.emit(*slot)
+
+    def _check_lens(self, dev_id: str, ch: int) -> None:
+        if LensCheckDialog(self.manager, dev_id, ch, self).exec():
+            self.manager.message.emit("Saved how to show the tracking lens", False)
+            for tile in self.tiles[: self.layout_n]:
+                if tile.slot == (dev_id, ch + LENS_OFFSET) and tile.mode != "idle":
+                    tile.start()
 
     def _replace_slot(self, i: int, slot: tuple[str, int]) -> None:
         idx = self.page * self.layout_n + i
