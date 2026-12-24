@@ -29,7 +29,8 @@ You can also [run it from source](#run-from-source).
 
 - **Devices sidebar:** add any number of NVRs and standalone cameras. Each one shows its connection status, NVRs list their
   channels (online and offline), and a red dot shows live motion or AI detection. A device's gear menu has reconnect,
-  device info, edit and remove.
+  device info, edit and remove. **Find devices on my network** in the Add device window looks for Reolink devices on
+  your local network, so you only have to enter the password.
 - **Automatic reconnect:** if an NVR or camera restarts, loses power or drops off the network, the app notices (usually
   within a minute), shows it as "Offline, reconnecting…" and keeps trying until it is back, also when it was off as the app
   started. Live video and alerts then continue by themselves. You get a notification when a device has been offline for
@@ -37,7 +38,9 @@ You can also [run it from source](#run-from-source).
   the password, so it can't lock your account.
 - **Live View:** 1, 4, 9 or 16 camera grid with pages. Click a tile, then click a camera to place it there. Double-click a tile
   for single view. Scroll the mouse wheel on any video (live or playback) to zoom in, drag to move around, middle-click to reset. Grid tiles use the fluent (sub) stream and single view uses the clear (main) stream, or pick one yourself.
-  Live streams use RTSP over TCP (decoded with PyAV) and reconnect by themselves if the network hiccups.
+  HD video uses Reolink's own Baichuan protocol (port 9000), like the official app, because some NVRs send damaged HD
+  video over RTSP. If that doesn't work, the tile switches to RTSP by itself. The fluent stream, HD with audio on, and more than 4 HD streams from one device always use RTSP. Right-click a tile to see which one it uses, or turn Baichuan off under the gear button.
+  RTSP runs over TCP; both are decoded with PyAV and reconnect by themselves if the network hiccups.
   They fall back to fast snapshots if RTSP is off or the camera runs on battery. Turning audio on for a
   tile switches that tile to Qt's player so you can hear it. Each tile shows the camera name and what is being detected.
   Right-click a tile for controls, camera settings, snapshot, reconnect, reset zoom, and removing it from the view.
@@ -46,10 +49,16 @@ You can also [run it from source](#run-from-source).
   each AI type the camera supports. It also shows the camera's model, firmware and battery level (battery cameras).
   Cameras that support them also get auto-tracking on/off and a home position to return to after being moved.
 - **Dual-lens cameras** (TrackMix on an NVR) show up as two channels, "(Wide)" and "(Tracking)". Put both in the grid,
-  or right-click a tile and choose "Switch to tracking/wide lens". Playback works per lens too.
+  or right-click a tile and choose "Switch to tracking/wide lens". If the tracking lens only shows snapshots, right-click it and choose
+  "Find the tracking lens over Baichuan…". Cameras differ in how they name that lens, so the app shows you what each option
+  sends and you pick the right pictures, for HD and for the grid. Playback works per lens too.
   If the camera reports motion and detections per lens, each lens shows and alerts for its own.
 - **Playback:** calendar with recorded days highlighted, clip list with event type filter (motion, person, vehicle, animal, doorbell, package, timer, manual),
   a full-day timeline at the bottom (scroll to zoom, drag to move, click to play from any moment and keep going through the day) that marks the moments something was detected, with a colour per type, choice of the clear or fluent recording, audio on/off, play/pause, seek, Right arrow +30 s and Left arrow −10 s, 0.5× to 8× speed, previous/next clip with auto-advance, frame snapshot, and **download as MP4**.
+- **Export part of the timeline** (scissors button on Playback, or Shift+drag on the timeline): drag across the timeline to
+  choose a stretch, zoom in and drag its edges to fine-tune, then export it as one MP4. It can cross several recordings;
+  moments without a recording are left out. Nothing is re-encoded, so the video can start up to about 2 seconds before
+  the chosen moment. Playback of that device pauses while it exports, because devices allow one recording download at a time.
 - **Events:** everything your cameras detected on a day in one feed, newest first, with a picture of each. Click one to play
   it from a few seconds before. Choose which events and which cameras to show on the right (remembered between runs).
   Types include person, vehicle, animal, doorbell, package, face, crying, line crossing, zone intrusion, loitering, items left
@@ -60,6 +69,9 @@ You can also [run it from source](#run-from-source).
 - **Saved layouts and camera tour:** save the current grid under a name (bookmark button) and switch between layouts;
   the last grid is restored at start-up. The tour button cycles through pages, or through cameras one by one
   (right-click it to set the interval, 5 to 60 seconds).
+- **Pop out a camera:** the pop-out button (or right-click a tile) opens a camera in its own window, for example on a second
+  monitor. Double-click or F11 for full screen; right-click for always on top, audio, quality, snapshot and switching lens. Each camera's
+  window remembers its place. These windows stay open when the main window goes to the tray.
 - **Record from Live View:** the record button saves the selected camera's stream to `Videos/ReolinkDesktop` as MP4
   (video only, no re-encoding).
 - **Desktop alerts** (bell button): notifications for person, vehicle, animal, doorbell, package or any motion, plus line crossing,
@@ -72,6 +84,9 @@ You can also [run it from source](#run-from-source).
 - **System tray**: minimizing or closing the window hides it to the tray, where the app keeps running and alerts keep
   coming. Click the tray icon to bring the window back; right-click it to turn alerts on or off, or to quit. Both behaviours can be
   turned off in the app settings (gear button). Live video pauses while hidden, unless a clip is being recorded.
+- **Start at login:** turn it on under the gear button and the app starts hidden in the tray when you sign in, so alerts work
+  after a reboot without opening it. It is off by default. If you move the app folder, open the app once to update the entry.
+  On a Linux desktop without a system tray the window opens normally instead.
 - **One copy at a time:** starting the app again while it is already running (even hidden in the tray) brings the
   existing window to the front instead of opening a second copy.
 - **Automatic updates:** the app checks GitHub for a new release at start-up and twice a day. When one is out it shows
@@ -82,6 +97,8 @@ You can also [run it from source](#run-from-source).
 - **Camera settings** (gear next to a camera): name, infrared, status LED, privacy mask on/off, recording, post-motion recording time,
   floodlight mode, brightness/contrast/saturation/sharpness/hue, day/night, HDR, motion and AI sensitivity, a
   motion-zone painter on top of a live snapshot, auto-tracking method, delays and pan limits, home position delay, and restart.
+- **Recording schedule** (Schedule tab in the camera settings): choose hour by hour, for each day of the week, when the
+  camera records continuously and when it records motion, people, vehicles or animals.
 - **Device health** (gear on a device, then Device info): model, firmware, serial, MAC and channels, disk or SD card status
   and how full it is, restart, and checking for and installing firmware
   updates for the NVR and its cameras. The check contacts reolink.com and only runs when you press the button.
@@ -146,10 +163,6 @@ PyInstaller does not cross-compile, so build on each OS:
 Pushing a `v*` tag (for example `v0.0.7`) builds both on GitHub Actions and publishes a release. That release is what
 installed copies pick up as an update, so bump `__version__` in `reolink_desktop/__init__.py` to match the tag.
 
-## Not supported yet
-
-- **Recording schedules:** editing the weekly schedule grid is not available in reolink_aio.
-
 ## Camera setup tips
 
 - Use the camera/NVR admin account or a user with enough rights. Port can stay on Auto.
@@ -170,15 +183,23 @@ reolink_desktop/
   camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
   devices.py               saved devices, connections, 3 s polling of motion/AI state
   config.py                devices.json + keyring
+  discovery.py             finds Reolink devices on the local network
+  schedule.py              reads and changes the weekly recording schedule (Baichuan)
+  bcstream.py              HD live video over the Baichuan protocol (port 9000)
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
+  autostart.py             starts the app at login, hidden in the tray
   logsafe.py               keeps passwords and tokens out of the logs
   updater.py               checks GitHub releases, downloads and installs updates
+  export.py                exports a stretch of the timeline as one MP4
   media.py                 ffmpeg lookup + local HLS server for playback
   demo.py                  simulated NVR for --demo
-  ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs,
-                           alerts, camera settings, timeline, update window
+  ui/                      theme, icons, sidebar, live view, controls panel, playback, event feed, dialogs, lens check,
+                           alerts, camera settings, schedule editor, timeline, export bar, pop-out windows, update window
 ```
+
+The network scan and the recording schedule follow
+[reolink-native-linux](https://github.com/TodesengelX/reolink-native-linux) (MIT license).
 
 Settings files are saved safely (written to a temporary file, then swapped in), so a crash or power cut can't leave
 them half written. If one can't be read, it is kept in the same folder with `.broken-<date>` added to its name instead of being overwritten.

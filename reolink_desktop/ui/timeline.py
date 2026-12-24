@@ -1,4 +1,4 @@
-"""Full-day recording timeline: zoom with the wheel or +/-, drag to pan, click to jump."""
+"""Full-day recording timeline: zoom with the wheel or +/-, drag to pan, click to jump, select a range to export."""
 from __future__ import annotations
 
 import datetime as dt
@@ -12,6 +12,7 @@ from reolink_desktop.ui import theme
 
 DAY = 86400.0
 MIN_SPAN = 120.0  # most zoomed in: 2 minutes across the widget
+EDGE_GRAB = 6  # pixels around an edge of the selection where it can be dragged
 TICK_STEPS = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800]
 
 LONG_CLIP = 600.0  # a clip longer than this is continuous recording, not a single event
@@ -39,6 +40,7 @@ def clip_color(triggers: list[str]) -> str:
 
 class DayTimeline(QWidget):
     jump_requested = Signal(object)  # datetime
+    selection_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -58,6 +60,9 @@ class DayTimeline(QWidget):
         self._dragged = False
         self._hover: Optional[float] = None
         self.loading = False
+        self.selecting = False  # dragging selects a range instead of panning (also with shift)
+        self.selection: Optional[tuple[float, float]] = None  # seconds of day
+        self._anchor: Optional[float] = None  # the fixed end while dragging a selection
 
     # ---- data ------------------------------------------------------------
     def _midnight(self) -> dt.datetime:
@@ -76,7 +81,8 @@ class DayTimeline(QWidget):
         self.spans = []
         self.position = None
         self.loading = True
-        self.update()
+        self._anchor = None
+        self._set_selection(None)
 
     def set_clips(self, clips: list[dict]) -> None:
         self.loading = False
@@ -116,6 +122,32 @@ class DayTimeline(QWidget):
                 self.view_start = self._clamp_start(self.position - self.view_span * 0.25)
         self.update()
 
+    # ---- selection ---------------------------------------------------------------
+    def set_selecting(self, on: bool) -> None:
+        self.selecting = on  # may turn on halfway a shift+drag, which continues
+        if not on:
+            self._anchor = None
+            self._set_selection(None)
+
+    def _set_selection(self, selection: Optional[tuple[float, float]]) -> None:
+        if selection != self.selection:
+            self.selection = selection
+            self.selection_changed.emit()
+        self.update()
+
+    def _edge_at(self, x: float) -> Optional[int]:
+        """Which edge of the selection (0 start, 1 end) is under the mouse."""
+        if self.selection is None:
+            return None
+        dist = [abs(self._x_for(s) - x) for s in self.selection]
+        edge = 0 if dist[0] < dist[1] else 1
+        return edge if dist[edge] <= EDGE_GRAB else None
+
+    def _drag_selection(self, x: float) -> None:
+        here = max(0.0, min(DAY, self.view_start + x / max(1, self.width()) * self.view_span))
+        start, end = sorted((self._anchor, here))
+        self._set_selection((start, max(end, start + 1)) if start < DAY - 1 else (DAY - 1, DAY))
+
     # ---- view ------------------------------------------------------------------
     def _clamp_start(self, start: float) -> float:
         return max(0.0, min(DAY - self.view_span, start))
@@ -149,6 +181,13 @@ class DayTimeline(QWidget):
             self._press_x = e.position().x()
             self._press_view = self.view_start
             self._dragged = False
+            self._anchor = None
+            if self.day is not None and not self.loading:
+                edge = self._edge_at(self._press_x)
+                if edge is not None:
+                    self._anchor = self.selection[1 - edge]
+                elif self.selecting or e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self._anchor = self._sec_for(self._press_x)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
         x = e.position().x()
@@ -157,9 +196,13 @@ class DayTimeline(QWidget):
             dx = x - self._press_x
             if abs(dx) > 4:
                 self._dragged = True
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            if self._dragged:
+                self.setCursor(Qt.CursorShape.ClosedHandCursor if self._anchor is None else Qt.CursorShape.SizeHorCursor)
+            if self._dragged and self._anchor is not None:
+                self._drag_selection(x)
+            elif self._dragged:
                 self.view_start = self._clamp_start(self._press_view - dx / max(1, self.width()) * self.view_span)
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if self._edge_at(x) is None else Qt.CursorShape.SizeHorCursor)
         self.update()
 
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802
@@ -169,6 +212,7 @@ class DayTimeline(QWidget):
             self.jump_requested.emit(self.to_datetime(self._sec_for(e.position().x())))
         self._press_x = None
         self._dragged = False
+        self._anchor = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def leaveEvent(self, _e) -> None:  # noqa: N802
@@ -196,6 +240,14 @@ class DayTimeline(QWidget):
             x1, x2 = self._x_for(s), self._x_for(e)
             top = track.bottom() - 7 if thin else track.top() + 3
             p.fillRect(QRectF(x1, top, max(1.5, x2 - x1), track.bottom() - 3 - top), QColor(color))
+
+        # range selected for export
+        if self.selection is not None:
+            x1, x2 = (self._x_for(s) for s in self.selection)
+            p.fillRect(QRectF(x1, track.top(), x2 - x1, track.height()), QColor(255, 255, 255, 70))
+            p.setPen(QPen(QColor("#ffffff"), 2))
+            for x in (x1, x2):
+                p.drawLine(QPointF(x, track.top()), QPointF(x, track.bottom()))
 
         # ticks + labels
         step = next((st for st in TICK_STEPS if self.view_span / st <= max(4, w / 70)), TICK_STEPS[-1])

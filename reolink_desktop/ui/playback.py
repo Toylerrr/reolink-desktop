@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from reolink_desktop.devices import DeviceManager
 from reolink_desktop.ui import icons, theme
 from reolink_desktop.ui.common import calendar_widget, section_label, tool_button
+from reolink_desktop.ui.exportbar import ExportBar
 from reolink_desktop.ui.liveview import save_image
 from reolink_desktop.ui.thumbs import ClipThumbnails
 from reolink_desktop.ui.timeline import DayTimeline
@@ -160,9 +161,18 @@ class PlaybackView(QWidget):
         self.btn_download.clicked.connect(self._download)
         self.btn_sync = tool_button("layers", "Synced view: show other cameras at the same moment", checkable=True)
         self.btn_sync.toggled.connect(self._sync_toggled)
-        for w in (self.progress, self.btn_sync, self.cmb_method, self.btn_snapshot, self.btn_audio, self.btn_download):
+        self.btn_export = tool_button("scissors", "Export part of the timeline: drag across it to choose the start and end", checkable=True)
+        self.btn_export.toggled.connect(self._export_toggled)
+        for w in (self.progress, self.btn_sync, self.cmb_method, self.btn_snapshot, self.btn_audio, self.btn_download, self.btn_export):
             bl.addWidget(w)
         cl.addWidget(bar)
+
+        self.export_bar = ExportBar(manager)
+        self.export_bar.hide()
+        self.export_bar.closed.connect(self._export_closed)
+        self.export_bar.started.connect(self.stop)
+        self.export_bar.btn_export.clicked.connect(self._export)
+        cl.addWidget(self.export_bar)
 
         tl_bar = QWidget(objectName="bottomBar")
         tl = QHBoxLayout(tl_bar)
@@ -180,8 +190,9 @@ class PlaybackView(QWidget):
             zoom_box.addWidget(b)
         tl.addLayout(zoom_box)
         self.timeline = DayTimeline()
-        self.timeline.setToolTip("Click to play from that moment. Scroll to zoom, drag to move.")
+        self.timeline.setToolTip("Click to play from that moment. Scroll to zoom, drag to move. Shift+drag to choose a part to export.")
         self.timeline.jump_requested.connect(self.jump_to)
+        self.timeline.selection_changed.connect(self._selection_changed)
         tl.addWidget(self.timeline, 1)
         cl.addWidget(tl_bar)
         root.addWidget(center, 1)
@@ -418,6 +429,10 @@ class PlaybackView(QWidget):
     def play_clip(self, clip: dict, seek: float = 0.0) -> None:
         if not self.slot:
             return
+        method = self.cmb_method.currentData()
+        if self.export_bar.device == self.slot[0] and method == "auto":
+            self.surface.clear("Exporting a clip. Recordings of this device can be played again when it is done.")
+            return
         self.stop(keep_current=True)
         self.current = clip
         self._seek_offset = 0.0
@@ -429,7 +444,6 @@ class PlaybackView(QWidget):
         self.lbl_dur.setText(_fmt(duration))
         self._position_abs(seek)
         self.surface.clear("Loading recording…")
-        method = self.cmb_method.currentData()
         self._req += 1
         req = self._req
         # Recordings fetched over Baichuan can start anywhere: request just the part from the seek point.
@@ -733,9 +747,33 @@ class PlaybackView(QWidget):
             return
         save_image(self.manager, img, f"{self.lbl_cam.text().split('·')[0].strip()}_playback")
 
+    def _export_toggled(self, on: bool) -> None:
+        self.timeline.set_selecting(on)
+        self.export_bar.setVisible(on or self.export_bar.busy)
+
+    def _export_closed(self) -> None:
+        self.btn_export.setChecked(False)
+        self.export_bar.hide()  # also when the button was already off
+
+    def _selection_changed(self) -> None:
+        selection = self.timeline.selection
+        if selection is None:
+            self.export_bar.set_range(None, None, [])
+            return
+        self.btn_export.setChecked(True)  # shift+drag also opens the export bar
+        start, end = (self.timeline.to_datetime(round(s)) for s in selection)
+        self.export_bar.set_range(start, end, self.clips)
+
+    def _export(self) -> None:
+        if self.slot:
+            self.export_bar.export(self.slot, self.lbl_cam.text().split("·")[0].strip(), self.clips)
+
     def _download(self) -> None:
         if not self.current or not self.slot:
             self.manager.message.emit("Select a recording first", True)
+            return
+        if self.export_bar.device == self.slot[0]:
+            self.manager.message.emit("Wait for the export to finish first", True)
             return
         clip = self.current
         default = Path.home() / f"{self.lbl_cam.text().split('·')[0].strip() or 'camera'}_{clip['start']:%Y%m%d_%H%M%S}.mp4"
