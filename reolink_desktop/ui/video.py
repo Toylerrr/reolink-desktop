@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from PySide6.QtCore import QObject, QRectF, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -12,6 +12,11 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from reolink_desktop.ui import theme
 
 _LOG = logging.getLogger(__name__)
+
+
+BOX_COLOR = "#2f9bff"
+BOX_HOLD_MS = 700  # keep a box this long after the camera last sent it, so it doesn't flicker
+BOX_LABELS = {"people": "Person", "vehicle": "Vehicle", "dog_cat": "Animal"}
 
 
 class VideoSurface(QWidget):
@@ -32,6 +37,9 @@ class VideoSurface(QWidget):
         self.title = ""
         self.placeholder = ""
         self.badges: list[str] = []
+        self.boxes: list = []  # detection boxes (reolink_desktop.boxes.Box), drawn over the picture
+        self._box_timer = QTimer(self, singleShot=True, interval=BOX_HOLD_MS)
+        self._box_timer.timeout.connect(self.clear_boxes)
         self.selected = False
         self.show_border = False
         # digital zoom: factor and centre of the visible part (normalised image coordinates)
@@ -45,8 +53,22 @@ class VideoSurface(QWidget):
         self._image = img
         self.update()
 
+    def set_boxes(self, boxes: list) -> None:
+        if boxes:
+            self._box_timer.start()
+            if boxes != self.boxes:
+                self.boxes = boxes
+                self.update()
+
+    def clear_boxes(self) -> None:
+        self._box_timer.stop()
+        if self.boxes:
+            self.boxes = []
+            self.update()
+
     def clear(self, placeholder: str = "") -> None:
         self._image = None
+        self.clear_boxes()
         self.placeholder = placeholder
         self.update()
 
@@ -141,6 +163,33 @@ class VideoSurface(QWidget):
         if e.button() == Qt.MouseButton.LeftButton:
             self.double_clicked.emit()
 
+    def _paint_boxes(self, p: QPainter, area: QRectF) -> None:
+        """Draw the detection boxes; ``area`` is where the (possibly zoomed) picture is on the widget."""
+        left, top = self._cx - 0.5 / self.zoom, self._cy - 0.5 / self.zoom
+        p.save()
+        p.setClipRect(area)
+        f = QFont(self.font())
+        f.setPointSizeF(8)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        for box in self.boxes:
+            r = QRectF(
+                area.x() + (box.x - left) * self.zoom * area.width(),
+                area.y() + (box.y - top) * self.zoom * area.height(),
+                box.w * self.zoom * area.width(),
+                box.h * self.zoom * area.height(),
+            )
+            p.setPen(QPen(QColor(BOX_COLOR), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r)
+            text = f"{BOX_LABELS.get(box.kind, 'Object')} {round(box.confidence * 100)}%"
+            h = fm.height() + 2
+            tag = QRectF(r.x() - 1, r.y() - h if r.y() - h >= area.y() else r.y(), fm.horizontalAdvance(text) + 10, h)
+            p.fillRect(tag, QColor(BOX_COLOR))
+            p.setPen(QColor("#ffffff"))
+            p.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
+
     def paintEvent(self, _e) -> None:  # noqa: N802
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#000000"))
@@ -154,6 +203,8 @@ class VideoSurface(QWidget):
             sw, sh = iw / self.zoom, ih / self.zoom
             src = QRectF(self._cx * iw - sw / 2, self._cy * ih - sh / 2, sw, sh)
             p.drawImage(QRectF(x, y, size.width(), size.height()), self._image, src)
+            if self.boxes:
+                self._paint_boxes(p, QRectF(x, y, size.width(), size.height()))
         elif self.placeholder:
             p.setPen(QColor(theme.MUTED))
             p.drawText(self.rect().adjusted(10, 10, -10, -10), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.placeholder)

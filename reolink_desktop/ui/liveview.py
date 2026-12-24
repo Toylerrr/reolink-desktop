@@ -17,6 +17,7 @@ from reolink_desktop.devices import Device, DeviceManager
 from reolink_desktop.ui import icons
 from reolink_desktop.ui.common import tool_button
 from reolink_desktop.ui.controls import ControlPanel
+from reolink_desktop.ui.detections import DetectionBoxes
 from reolink_desktop.ui.avstream import AV_AVAILABLE, AvStream
 from reolink_desktop.ui.video import MediaPipe, VideoSurface
 
@@ -275,6 +276,9 @@ class LiveView(QWidget):
         self.panel.closed.connect(lambda: self.btn_panel.setChecked(False))
         root.addWidget(self.panel)
 
+        self.boxes = DetectionBoxes(manager, self._box_slots, self)
+        self.boxes.updated.connect(self._show_boxes)
+
         manager.device_updated.connect(self._device_updated)
         manager.devices_changed.connect(self._devices_changed)
         self._rebuild_grid()
@@ -427,6 +431,18 @@ class LiveView(QWidget):
     def restart_streams(self) -> None:
         for tile in self.tiles[: self.layout_n]:
             tile.start()
+
+    # ---- detection boxes (experimental) ------------------------------------------
+    def _box_slots(self) -> list[tuple[str, int]]:
+        """The cameras that are on screen right now."""
+        if not self.isVisible():
+            return []
+        return [t.slot for t in self.tiles[: self.layout_n] if t.slot and t.mode != "idle"]
+
+    def _show_boxes(self, dev_id: str, ch: int, boxes: list) -> None:
+        for tile in self.tiles[: self.layout_n]:
+            if tile.slot == (dev_id, ch) and tile.current_image() is not None:
+                tile.set_boxes(boxes)
 
     # ---- two-way talk (experimental) ------------------------------------------------
     def _talk_toggled(self, on: bool) -> None:

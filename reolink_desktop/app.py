@@ -162,6 +162,20 @@ class MainWindow(QMainWindow):
         info = m.addAction(f"Live decoder: {avstream.hw_status()}")
         info.setEnabled(False)
         m.addSeparator()
+        boxes = self.live.boxes
+        a = m.addAction("Detection boxes on live view (experimental)")
+        a.setCheckable(True)
+        a.setChecked(boxes.enabled())
+        a.setToolTip("Draw the camera's own box around each person, vehicle or animal it detects.")
+        a.toggled.connect(boxes.set_enabled)
+        b = m.addAction("Look for boxes all the time")
+        b.setCheckable(True)
+        b.setChecked(boxes.always())
+        b.setEnabled(boxes.enabled())
+        b.setToolTip("Boxes appear sooner, but every camera on screen sends a second video stream all the time.")
+        b.toggled.connect(boxes.set_always)
+        m.addAction("Check which cameras send boxes…", self._check_boxes)
+        m.addSeparator()
         tray_ok = QSystemTrayIcon.isSystemTrayAvailable()
         for key, label, tip in (
             ("minimize_to_tray", "Minimize to system tray", "Minimizing hides the window; the app keeps running in the tray."),
@@ -182,6 +196,11 @@ class MainWindow(QMainWindow):
         m.addAction("Check for updates now…", self.updates.check_now)
         m.addSeparator()
         m.addAction("Quit Reolink Desktop", self.quit_app)
+
+    def _check_boxes(self) -> None:
+        from reolink_desktop.ui.detections import BoxCheckDialog
+
+        BoxCheckDialog(self.manager, self.live.boxes, self).exec()
 
     def _set_hw_decode(self, on: bool) -> None:
         from reolink_desktop.ui import avstream

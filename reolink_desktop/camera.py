@@ -163,6 +163,7 @@ class CameraService:
     def __init__(self, host: Any = None, cfg: Optional[DeviceConfig] = None) -> None:
         self.host = host
         self.cfg = cfg
+        self._boxes: Any = None  # BoxClient, once detection boxes are wanted
         self.ready = False  # connect() has finished once, so refresh() can also bring back a lost connection
 
     @classmethod
@@ -229,6 +230,9 @@ class CameraService:
     async def disconnect(self) -> None:
         if self.host is None:
             return
+        if self._boxes is not None:
+            await self._boxes.close()
+            self._boxes = None
         bc = getattr(self.host, "baichuan", None)
         if bc is not None:
             try:
@@ -394,6 +398,29 @@ class CameraService:
         ch, prefix = split_channel(ch)
         stream = prefix + stream
         return await self.host.get_snapshot(ch, stream=stream)
+
+    # ---- detection boxes (experimental, see boxes.py) ---------------------
+    def _box_client(self, on_boxes: Callable[[int, list], None]) -> Any:
+        if self._boxes is None:
+            if hasattr(self.host, "demo_box_client"):
+                self._boxes = self.host.demo_box_client(on_boxes)
+            else:
+                from reolink_desktop.boxes import BoxClient
+
+                self._boxes = BoxClient(self.host, on_boxes)
+        return self._boxes
+
+    async def watch_boxes(self, wanted: dict[int, set[str]], on_boxes: Callable[[int, list], None]) -> None:
+        """Read the detection boxes of these channels (with what each one is detecting now), and no others.
+
+        on_boxes(channel, boxes) is called on the asyncio thread.
+        """
+        if wanted or self._boxes is not None:
+            await self._box_client(on_boxes).watch(wanted)
+
+    async def check_boxes(self, ch: int, on_boxes: Callable[[int, list], None]) -> dict:
+        """Find out which stream of a camera carries detection data."""
+        return await self._box_client(on_boxes).check(ch)
 
     async def rtsp_url(self, ch: int, stream: str = "main") -> Optional[str | list[str]]:
         """Live stream URL, or a list of URLs to try in order.

@@ -10,9 +10,43 @@ import time
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 
+from reolink_desktop.boxes import Box, StreamStats
+from reolink_desktop.camera import LENS_OFFSET
+
+
+class DemoBoxClient:
+    """Stands in for boxes.BoxClient: the "person" is the red ball."""
+
+    def __init__(self, host, on_boxes) -> None:
+        self.host = host
+        self.on_boxes = on_boxes
+        self._wanted: dict = {}
+        self._task = None
+
+    async def watch(self, wanted) -> None:
+        self._wanted = wanted
+        if wanted and self._task is None:
+            self._task = asyncio.ensure_future(self._run())
+
+    async def _run(self) -> None:
+        while self._wanted:
+            for ch in self._wanted:
+                if ch in self.host.demo_ball:
+                    self.on_boxes(ch, [Box(*self.host.demo_ball[ch], 0.87, "people")])
+            await asyncio.sleep(0.2)
+        self._task = None
+
+    async def check(self, ch):
+        await asyncio.sleep(0.5)
+        return {"sub": StreamStats(frames=60, with_ai=60, boxes=60), "main": StreamStats(frames=60)}
+
+    async def close(self) -> None:
+        self._wanted = {}
+
 
 class DemoHost:
     def __init__(self) -> None:
+        self.demo_ball: dict[int, tuple[float, float, float, float]] = {}  # where it was drawn last, per channel
         self.channels = [0, 1]
         self.nvr_name = "Demo NVR"
         self.model = "RLN8-410 (demo)"
@@ -43,6 +77,9 @@ class DemoHost:
         self._visitor = False
         self._track = {"enable": True, "method": 4, "disappear_time": 20, "stop_time": 10, "left": -1, "right": -1}
         self._guard = {"enable": False, "pos": False, "time": 60}
+
+    def demo_box_client(self, on_boxes):
+        return DemoBoxClient(self, on_boxes)
 
     # properties / getters used by CameraService
     def serial(self, ch=None):
@@ -244,9 +281,10 @@ class DemoHost:
     async def get_snapshot(self, ch, stream="main"):
         await asyncio.sleep(0.05)
         self._pan[ch] += self._move[ch] * 0.15
-        return self._render(ch, stream, time.time())
+        shown = ch + LENS_OFFSET if stream.startswith("autotrack") else ch
+        return self._render(ch, stream, time.time(), shown)
 
-    def _render(self, ch, stream, t):
+    def _render(self, ch, stream, t, live=None):
         w, h = (1280, 720) if stream.endswith("main") else (640, 360)
         img = QImage(w, h, QImage.Format.Format_RGB32)
         p = QPainter(img)
@@ -260,6 +298,8 @@ class DemoHost:
         bx = int(w / 2 + math.sin(t) * w / 3)
         p.setBrush(QColor(230, 60, 60))
         p.drawEllipse(bx - 25, int(h * 0.7), 50, 50)
+        if live is not None:
+            self.demo_ball[live] = ((bx - 30) / w, (int(h * 0.7) - 5) / h, 60 / w, 60 / h)
         if self._state[ch].get("fl"):
             p.fillRect(img.rect(), QColor(255, 255, 200, 70))
         p.setPen(Qt.GlobalColor.white)

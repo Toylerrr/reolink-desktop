@@ -88,6 +88,12 @@ You can also [run it from source](#run-from-source).
 - **Two-way talk (experimental)** (microphone button in Live View): talk through the selected camera's speaker
   using your default microphone. reolink_aio has no talk support, so this speaks Reolink's port 9000 protocol
   directly, following the open-source Neolink project. It may break with firmware updates.
+- **Detection boxes (experimental):** Live View draws the camera's own box around each person, vehicle or animal it
+  detects, like the official app. The positions aren't in the HTTP API or RTSP, so while a camera on screen detects something
+  the app reads a second video stream from it over port 9000 (never from battery cameras). Not every model sends them: "Check which cameras send
+  boxes…" under the gear button shows which of yours do, and can save a report. The format was worked out by the
+  [nodelink-js](https://github.com/apocaliss92/nodelink-js) and
+  [reolink-unifi-protect](https://github.com/woutersteegers/reolink-unifi-protect) projects and may break with firmware updates.
 - **Recording thumbnails:** each row in the recordings list shows a small picture from that clip. They load as you scroll
   and are kept in memory only.
 - **Synced playback** (layers button on Playback): other cameras appear under the main video showing the same moment,
@@ -170,6 +176,7 @@ reolink_desktop/
   camera.py                wrapper around reolink_aio.Host (state, controls, playback search/URLs/downloads)
   devices.py               saved devices, connections, 3 s polling of motion/AI state
   config.py                devices.json + keyring
+  boxes.py                 detection boxes from the Baichuan video stream (port 9000)
   talk.py                  two-way talk over the Baichuan protocol (port 9000)
   single.py                allows only one running copy per user
   logsafe.py               keeps passwords and tokens out of the logs
